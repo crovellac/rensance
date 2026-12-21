@@ -2197,6 +2197,7 @@ name = "rensance"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "fastrand",
  "gif",
  "image",
  "rfd",

@@ -9,6 +9,12 @@
 - `document.rs` stores ordered 8-bit RGBA layers and an active index. The starting Background layer is white. The CPU rasterizer interpolates pointer samples with Bresenham lines and clips circular stamps at the document edges. Erasing writes transparent pixels. Compositing uses a white display backing.
 - `painting.rs` maps mouse events to document coordinates and tool colors. Each frame uploads the bounding rectangle of modified pixels to a persistent texture. Magnification uses nearest-neighbor sampling.
 
+## Drawing tools
+
+- `document/tools.rs` generates horizontal pixel runs for lines, rectangles and ellipses. The viewport draws these runs as a temporary mesh while dragging. Release writes the same geometry to the active layer. Escape drops the preview without touching history.
+- The brush blends feathered round stamps in straight RGBA. Spray uses random points inside a disk, with movement interpolation and timed repaint requests for stationary input.
+- Flood fill visits horizontal runs of four-connected pixels. A visited mask prevents loops when the replacement color falls within tolerance. The dropper samples the visible composite, including the white backing.
+
 ## Files and history
 
 - `app/commands.rs` routes menu actions and keyboard shortcuts. Destructive actions wait for a save, discard or cancellation. The active document changes only after a successful load or confirmed creation.

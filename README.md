@@ -12,7 +12,22 @@ Install [stable Rust](https://rustup.rs/) and a native linker. On Ubuntu, instal
 cargo run --locked
 ```
 
-## Milestone 3 — Files and history
+## Milestone 4 — Drawing tools
+
+To circle a detail in a picture, open it, click the red swatch and choose Ellipse → Outline. Set the width in image pixels, drag around the detail, then use File → Export copy. Try a wider stroke when viewing a large photo at a small zoom.
+
+| Tool | Controls |
+|---|---|
+| Line | Drag between two points. Hold Shift to snap to 45° increments. |
+| Rectangle and ellipse | Choose Outline or Filled. Hold Shift for a square or circle. |
+| Brush | Paint smooth, feathered strokes. Use the pencil for hard edges. |
+| Spray paint | Set size and density. Hold the button down to keep spraying. |
+| Fill bucket | Click to fill a connected region. Tolerance 0 matches the exact RGBA value. Higher values allow that much difference in each channel from the starting pixel. |
+| Pick color | Click a visible pixel to set the foreground or right-click to set the background. |
+
+Drag to preview lines and shapes. Release to commit or press Escape to cancel. Each stroke, shape or fill is one undo action. Use the left button for foreground and the right button for background.
+
+## Files and history
 
 Open an image or start with the white 1280 × 720 canvas. File → New lets you choose dimensions and remembers them until you quit. The maximum is 16,777,216 pixels total and 8192 per side, subject to the graphics device's texture limit.
 
@@ -41,7 +56,7 @@ On Linux the native chooser uses the XDG desktop portal or Zenity.
 - Use the magnifier to zoom in with a left click or out with a right click. Drag with the hand to pan. Fit adapts to window size. At 100% one image pixel covers one display pixel.
 - For pixel art, select View → 800% and a 1 px pencil.
 
-Other tool buttons are previews. Layer controls are planned for Milestone 5. See the [roadmap](ROADMAP.md) and [architecture](ARCHITECTURE.md).
+The selection and text buttons are previews. Layer controls are planned for Milestone 5. See the [roadmap](ROADMAP.md) and [architecture](ARCHITECTURE.md).
 
 ## Checks
 

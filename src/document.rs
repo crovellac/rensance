@@ -1,4 +1,5 @@
 //! CPU raster storage. Coordinates are document pixels, independent of the UI.
+pub mod tools;
 pub const WIDTH: usize = 1280;
 pub const HEIGHT: usize = 720;
 pub type Pixel = [u8; 4];
@@ -84,28 +85,8 @@ impl Document {
         &self.layers[self.active].name
     }
 
-    /// Bresenham interpolation keeps even a one-pixel stroke connected.
     pub fn line(&mut self, from: Point, to: Point, diameter: u32, color: Pixel) {
-        let (mut x, mut y) = (from.0 as i32, from.1 as i32);
-        let (tx, ty) = (to.0 as i32, to.1 as i32);
-        let dx = (tx - x).abs();
-        let dy = -(ty - y).abs();
-        let mut error = dx + dy;
-        loop {
-            self.stamp(x, y, diameter as i32, color);
-            if (x, y) == (tx, ty) {
-                break;
-            }
-            let twice = 2 * error;
-            if twice >= dy {
-                error += dy;
-                x += (tx - x).signum();
-            }
-            if twice <= dx {
-                error += dx;
-                y += (ty - y).signum();
-            }
-        }
+        walk_line(from, to, |x, y| self.stamp(x, y, diameter as i32, color));
     }
 
     fn stamp(&mut self, x: i32, y: i32, d: i32, color: Pixel) {
@@ -134,6 +115,25 @@ impl Document {
         }
     }
 
+    pub fn sample(&self, (x, y): Point) -> Pixel {
+        let mut out = [255u8; 4];
+        for layer in &self.layers {
+            let src = layer.pixels[y as usize * self.width + x as usize];
+            match src[3] {
+                0 => {}
+                255 => out = src,
+                alpha => {
+                    let a = u32::from(alpha);
+                    for i in 0..3 {
+                        out[i] = ((u32::from(src[i]) * a + u32::from(out[i]) * (255 - a) + 127)
+                            / 255) as u8;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Source-over on a white display matte. Erasing leaves transparent pixels
     /// in storage, so lower layers show through when present.
     pub fn take_update(&mut self) -> Option<(Region, Vec<u8>)> {
@@ -142,22 +142,7 @@ impl Document {
         let mut rgba = Vec::with_capacity(w * h * 4);
         for y in area.min[1]..=area.max[1] {
             for x in area.min[0]..=area.max[0] {
-                let mut out = [255u8; 4];
-                for layer in &self.layers {
-                    let src = layer.pixels[y * self.width + x];
-                    match src[3] {
-                        0 => {}
-                        255 => out = src,
-                        alpha => {
-                            let a = u32::from(alpha);
-                            for i in 0..3 {
-                                out[i] =
-                                    ((u32::from(src[i]) * a + u32::from(out[i]) * (255 - a) + 127)
-                                        / 255) as u8;
-                            }
-                        }
-                    }
-                }
+                let out = self.sample((x as u32, y as u32));
                 rgba.extend_from_slice(&out);
             }
         }
@@ -263,5 +248,29 @@ mod history_tests {
         doc.history.finish();
         assert!(!doc.history.can_redo());
         assert!(doc.history.modified());
+    }
+}
+
+/// Bresenham interpolation keeps even a one-pixel stroke connected.
+fn walk_line(from: Point, to: Point, mut visit: impl FnMut(i32, i32)) {
+    let (mut x, mut y) = (from.0 as i32, from.1 as i32);
+    let (tx, ty) = (to.0 as i32, to.1 as i32);
+    let dx = (tx - x).abs();
+    let dy = -(ty - y).abs();
+    let mut error = dx + dy;
+    loop {
+        visit(x, y);
+        if (x, y) == (tx, ty) {
+            break;
+        }
+        let twice = 2 * error;
+        if twice >= dy {
+            error += dy;
+            x += (tx - x).signum();
+        }
+        if twice <= dx {
+            error += dx;
+            y += (ty - y).signum();
+        }
     }
 }

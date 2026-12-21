@@ -1,8 +1,9 @@
 mod commands;
 use crate::{
     canvas::{self, Zoom},
+    document::tools::Shape,
     icons::{self, TOOLS, Tool},
-    painting::{Brush, Painting},
+    painting::{Brush, Mode, Painting},
 };
 use eframe::egui::{self, Color32, Context, Frame, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 
@@ -17,6 +18,12 @@ pub struct Rensance {
     painting: Painting,
     pencil_size: u32,
     eraser_size: u32,
+    brush_size: u32,
+    spray_size: u32,
+    density: u32,
+    tolerance: u8,
+    shape_size: u32,
+    filled: bool,
     tool: Tool,
     foreground: Color32,
     background: Color32,
@@ -52,6 +59,10 @@ impl Rensance {
             foreground: Color32::BLACK,
             pencil_size: 1,
             eraser_size: 12,
+            brush_size: 12,
+            spray_size: 32,
+            density: 24,
+            shape_size: 3,
             background: Color32::WHITE,
             ..Default::default()
         }
@@ -174,19 +185,58 @@ impl Rensance {
             ui.strong(label);
             ui.separator();
             match self.tool {
-                Tool::Pencil | Tool::Eraser => {
-                    let size = if self.tool == Tool::Pencil {
-                        &mut self.pencil_size
-                    } else {
-                        &mut self.eraser_size
+                Tool::Pencil
+                | Tool::Eraser
+                | Tool::Brush
+                | Tool::Spray
+                | Tool::Line
+                | Tool::Rectangle
+                | Tool::Ellipse => {
+                    let size = match self.tool {
+                        Tool::Pencil => &mut self.pencil_size,
+                        Tool::Eraser => &mut self.eraser_size,
+                        Tool::Brush => &mut self.brush_size,
+                        Tool::Spray => &mut self.spray_size,
+                        _ => &mut self.shape_size,
                     };
+                    let closed = matches!(self.tool, Tool::Rectangle | Tool::Ellipse);
                     ui.label("Size");
-                    ui.add(egui::Slider::new(size, 1..=64).suffix(" px"));
-                    for n in [1, 3, 5, 10, 20] {
-                        if ui.selectable_label(*size == n, n.to_string()).clicked() {
-                            *size = n;
+                    ui.add_enabled(
+                        !closed || !self.filled,
+                        egui::Slider::new(size, 1..=64).suffix(" px"),
+                    );
+                    if closed {
+                        ui.selectable_value(&mut self.filled, false, "Outline");
+                        ui.selectable_value(&mut self.filled, true, "Filled");
+                        ui.separator();
+                        ui.label(if self.tool == Tool::Ellipse {
+                            "Shift for circle"
+                        } else {
+                            "Shift for square"
+                        });
+                    } else if self.tool == Tool::Line {
+                        ui.label("Shift to snap to 45°");
+                    } else if self.tool == Tool::Spray {
+                        ui.label("Density");
+                        ui.add(egui::Slider::new(&mut self.density, 1..=100));
+                    } else {
+                        for n in [1, 3, 5, 10, 20] {
+                            if ui.selectable_label(*size == n, n.to_string()).clicked() {
+                                *size = n;
+                            }
                         }
                     }
+                }
+                Tool::Fill => {
+                    ui.label("Tolerance");
+                    ui.add(egui::Slider::new(&mut self.tolerance, 0..=255))
+                        .on_hover_text(
+                            "Maximum difference per RGBA channel from the clicked pixel",
+                        );
+                    ui.label("0 matches the exact color");
+                }
+                Tool::Dropper => {
+                    ui.label("Left-click for foreground, right-click for background.");
                 }
                 Tool::Hand => {
                     ui.label("Drag to pan a zoomed canvas.");
@@ -201,6 +251,34 @@ impl Rensance {
         });
     }
 
+    fn brush(&self) -> Option<Brush> {
+        let (mode, diameter) = match self.tool {
+            Tool::Pencil => (Mode::Pencil, self.pencil_size),
+            Tool::Eraser => (Mode::Pencil, self.eraser_size),
+            Tool::Brush => (Mode::Brush, self.brush_size),
+            Tool::Spray => (Mode::Spray(self.density), self.spray_size),
+            Tool::Line => (Mode::Shape(Shape::Line, false), self.shape_size),
+            Tool::Rectangle => (Mode::Shape(Shape::Rectangle, self.filled), self.shape_size),
+            Tool::Ellipse => (Mode::Shape(Shape::Ellipse, self.filled), self.shape_size),
+            Tool::Fill => (Mode::Fill(self.tolerance), 1),
+            Tool::Dropper => (Mode::Dropper, 1),
+            _ => return None,
+        };
+        let ink = |color: Color32| {
+            if self.tool == Tool::Eraser {
+                [0; 4]
+            } else {
+                color.to_array()
+            }
+        };
+        Some(Brush {
+            primary: ink(self.foreground),
+            secondary: ink(self.background),
+            mode,
+            diameter,
+        })
+    }
+
     fn viewport(&mut self, ui: &mut Ui) -> (Option<(u32, u32)>, f32) {
         use egui::{CursorIcon, emath::GuiRounding, scroll_area::ScrollSource};
         let available = ui.available_size();
@@ -209,19 +287,7 @@ impl Rensance {
         let size = self.zoom.display_size(dimensions, available, ppp);
         let scale = size.x / dimensions.x;
         let hand = self.tool == Tool::Hand;
-        let brush = match self.tool {
-            Tool::Pencil => Some(Brush {
-                primary: self.foreground.to_array(),
-                secondary: self.background.to_array(),
-                diameter: self.pencil_size,
-            }),
-            Tool::Eraser => Some(Brush {
-                primary: [0; 4],
-                secondary: [0; 4],
-                diameter: self.eraser_size,
-            }),
-            _ => None,
-        };
+        let brush = self.brush();
         let mut scroll = egui::ScrollArea::both()
             .scroll_source(ScrollSource {
                 drag: false,
@@ -253,7 +319,7 @@ impl Rensance {
                         Tool::Hand if response.dragged() => CursorIcon::Grabbing,
                         Tool::Hand => CursorIcon::Grab,
                         Tool::Zoom => CursorIcon::ZoomIn,
-                        Tool::Pencil | Tool::Eraser => CursorIcon::Crosshair,
+                        _ if brush.is_some() => CursorIcon::Crosshair,
                         _ => CursorIcon::Default,
                     });
                 }
@@ -277,7 +343,15 @@ impl Rensance {
                         ui.ctx().request_repaint();
                     }
                 }
-                self.painting.input(&response, paper, brush);
+                if let Some((button, [r, g, b, _])) = self.painting.input(&response, paper, brush) {
+                    let color = Color32::from_rgb(r, g, b);
+                    if button == egui::PointerButton::Primary {
+                        self.foreground = color;
+                    } else {
+                        self.background = color;
+                    }
+                    ui.ctx().request_repaint();
+                }
                 ui.painter().rect_filled(
                     paper.translate(vec2(2., 2.)),
                     0.,
@@ -365,7 +439,7 @@ impl eframe::App for Rensance {
             .show(ctx, |ui| {
                 ui.heading(concat!("Rensance ", env!("CARGO_PKG_VERSION")));
                 ui.label("Quick edits and pixel art.");
-                ui.label("Use the pencil, eraser, magnifier and hand.");
+                ui.label("Drag to draw shapes. Press Escape to cancel a shape.");
                 ui.label("PNG, JPEG, static GIF and single-page TIFF");
             });
         self.show_dialog(ctx);
@@ -443,6 +517,70 @@ mod tests {
                     app.viewport(ui);
                 });
         })
+    }
+
+    #[test]
+    fn shape_preview_cancel_commit_and_pick_at_800_percent() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.painting = Painting::new(crate::document::Document::blank(80, 60));
+        app.zoom = Zoom::Percent(800);
+        app.tool = Tool::Ellipse;
+        app.foreground = Color32::RED;
+        app.shape_size = 1;
+        frame(&mut app, &ctx, vec![]);
+        let start = pos2(12., 12.);
+        let end = pos2(92., 92.);
+        let press = || {
+            vec![
+                Event::PointerMoved(start),
+                button(start, PointerButton::Primary, true),
+            ]
+        };
+        frame(&mut app, &ctx, press());
+        frame(&mut app, &ctx, vec![Event::PointerMoved(end)]);
+        assert!(!app.painting.document.history.modified());
+        assert_eq!(app.painting.document.sample((6, 1)), [255; 4]);
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                },
+                button(end, PointerButton::Primary, false),
+            ],
+        );
+        assert!(!app.painting.document.history.can_undo());
+        frame(&mut app, &ctx, press());
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(end),
+                button(end, PointerButton::Primary, false),
+            ],
+        );
+        assert_eq!(app.painting.document.sample((6, 1)), [255, 0, 0, 255]);
+        assert_eq!(app.painting.document.sample((6, 6)), [255; 4]);
+        app.tool = Tool::Dropper;
+        let top = pos2(52., 12.);
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(top),
+                button(top, PointerButton::Secondary, true),
+                button(top, PointerButton::Secondary, false),
+            ],
+        );
+        assert_eq!(app.background, Color32::RED);
+        app.painting.document.step(false);
+        assert!(!app.painting.document.history.modified());
     }
 
     #[test]
