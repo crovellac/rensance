@@ -3,6 +3,8 @@
 mod app;
 mod canvas;
 mod document;
+mod files;
+mod history;
 mod icons;
 mod painting;
 

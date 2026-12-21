@@ -10,6 +10,9 @@ struct Layer {
 }
 
 pub struct Document {
+    pub width: usize,
+    pub height: usize,
+    pub history: crate::history::History,
     layers: Vec<Layer>,
     active: usize,
     dirty: Option<Region>,
@@ -23,6 +26,14 @@ pub struct Region {
 }
 
 impl Region {
+    fn include(region: &mut Option<Self>, min: [usize; 2], max: [usize; 2]) {
+        let dirty = region.get_or_insert(Region { min, max });
+        for axis in 0..2 {
+            dirty.min[axis] = dirty.min[axis].min(min[axis]);
+            dirty.max[axis] = dirty.max[axis].max(max[axis]);
+        }
+    }
+
     pub fn size(&self) -> [usize; 2] {
         [self.max[0] - self.min[0] + 1, self.max[1] - self.min[1] + 1]
     }
@@ -30,21 +41,45 @@ impl Region {
 
 impl Default for Document {
     fn default() -> Self {
-        Self {
-            layers: vec![Layer {
-                name: "Background".into(),
-                pixels: vec![[255; 4]; WIDTH * HEIGHT],
-            }],
-            active: 0,
-            dirty: Some(Region {
-                min: [0, 0],
-                max: [WIDTH - 1, HEIGHT - 1],
-            }),
-        }
+        Self::blank(WIDTH, HEIGHT)
     }
 }
 
 impl Document {
+    pub fn blank(width: usize, height: usize) -> Self {
+        Self::from_pixels(width, height, vec![[255; 4]; width * height])
+    }
+
+    pub fn from_pixels(width: usize, height: usize, pixels: Vec<Pixel>) -> Self {
+        assert_eq!(pixels.len(), width * height);
+        Self {
+            width,
+            height,
+            history: Default::default(),
+            layers: vec![Layer {
+                name: "Background".into(),
+                pixels,
+            }],
+            active: 0,
+            dirty: Some(Region {
+                min: [0, 0],
+                max: [width - 1, height - 1],
+            }),
+        }
+    }
+
+    pub fn pixels(&self) -> &[Pixel] {
+        &self.layers[self.active].pixels
+    }
+
+    pub fn step(&mut self, redo: bool) {
+        self.history
+            .step(redo, &mut self.layers[self.active].pixels, |index| {
+                let point = [index % self.width, index / self.width];
+                Region::include(&mut self.dirty, point, point);
+            });
+    }
+
     pub fn layer_name(&self) -> &str {
         &self.layers[self.active].name
     }
@@ -78,14 +113,10 @@ impl Document {
         let top = y - d / 2;
         let min = [left.max(0) as usize, top.max(0) as usize];
         let max = [
-            (left + d - 1).min(WIDTH as i32 - 1) as usize,
-            (top + d - 1).min(HEIGHT as i32 - 1) as usize,
+            (left + d - 1).min(self.width as i32 - 1) as usize,
+            (top + d - 1).min(self.height as i32 - 1) as usize,
         ];
-        let dirty = self.dirty.get_or_insert(Region { min, max });
-        for axis in 0..2 {
-            dirty.min[axis] = dirty.min[axis].min(min[axis]);
-            dirty.max[axis] = dirty.max[axis].max(max[axis]);
-        }
+        Region::include(&mut self.dirty, min, max);
         let pixels = &mut self.layers[self.active].pixels;
         for row in min[1]..=max[1] {
             for col in min[0]..=max[0] {
@@ -93,7 +124,11 @@ impl Document {
                 let dx = 2 * (col as i32 - left) + 1 - d;
                 let dy = 2 * (row as i32 - top) + 1 - d;
                 if dx * dx + dy * dy <= d * d {
-                    pixels[row * WIDTH + col] = color;
+                    let index = row * self.width + col;
+                    if pixels[index] != color {
+                        self.history.record(index, pixels[index]);
+                        pixels[index] = color;
+                    }
                 }
             }
         }
@@ -109,7 +144,7 @@ impl Document {
             for x in area.min[0]..=area.max[0] {
                 let mut out = [255u8; 4];
                 for layer in &self.layers {
-                    let src = layer.pixels[y * WIDTH + x];
+                    let src = layer.pixels[y * self.width + x];
                     match src[3] {
                         0 => {}
                         255 => out = src,
@@ -199,5 +234,34 @@ mod tests {
             [255, 0, 0, 255, 127, 0, 128, 255]
         );
         assert_eq!(doc.layers[0].pixels[1], RED);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[test]
+    fn stroke_grouping_save_point_and_branching() {
+        let mut doc = Document::blank(4, 2);
+        let red = [255, 0, 0, 255];
+        doc.line((0, 0), (2, 0), 1, red);
+        doc.line((2, 0), (3, 0), 1, red);
+        doc.history.finish();
+        doc.history.mark_saved();
+        doc.step(false);
+        assert_eq!(doc.pixels(), &[[255; 4]; 8]);
+        assert!(doc.history.modified());
+        assert!(!doc.history.can_undo());
+        doc.step(true);
+        assert!(!doc.history.modified());
+        assert_eq!(doc.pixels()[..4], [red; 4]);
+        doc.step(false);
+        doc.line((0, 0), (0, 0), 1, [255; 4]);
+        doc.history.finish();
+        assert!(doc.history.can_redo());
+        doc.line((1, 1), (1, 1), 1, red);
+        doc.history.finish();
+        assert!(!doc.history.can_redo());
+        assert!(doc.history.modified());
     }
 }

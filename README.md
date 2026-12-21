@@ -12,9 +12,27 @@ Install [stable Rust](https://rustup.rs/) and a native linker. On Ubuntu, instal
 cargo run --locked
 ```
 
-## Milestone 2 — Painting
+## Milestone 3 — Files and history
 
-Draw on a 1280 × 720 white canvas. **Closing the app discards your drawing.** Saving, opening files and undo are planned for Milestone 3.
+Open an image or start with the white 1280 × 720 canvas. File → New lets you choose dimensions and remembers them until you quit. The maximum is 16,777,216 pixels total and 8192 per side, subject to the graphics device's texture limit.
+
+| Command | Windows and Linux | macOS |
+|---|---|---|
+| New | Ctrl+N | Cmd+N |
+| Open | Ctrl+O | Cmd+O |
+| Save | Ctrl+S | Cmd+S |
+| Save As | Ctrl+Shift+S | Cmd+Shift+S |
+| Export copy | Ctrl+E | Cmd+E |
+| Undo stroke | Ctrl+Z | Cmd+Z |
+| Redo stroke | Ctrl+Y or Ctrl+Shift+Z | Cmd+Y or Cmd+Shift+Z |
+
+**Save** updates the current file. **Save As** switches to a new file. **Export copy** writes a separate image and leaves the current filename and unsaved status alone. An asterisk in the window title indicates unsaved edits. New, Open and Exit offer to save them first.
+
+Choose the format by typing the filename extension. PNG is the default. Use PNG or TIFF for lossless 8-bit RGBA. JPEG uses quality 92 with a white backing. Static GIF uses a limited palette and binary transparency. Files with multiple frames or pages prompt before importing only the first image into an untitled document. Metadata and higher bit depths are not preserved. Use Export copy to keep original files intact.
+
+On Linux the native chooser uses the XDG desktop portal or Zenity.
+
+## Painting
 
 - Select the pencil and drag with the left or right mouse button to draw with the foreground or background color.
 - Left-click a swatch to set the foreground or right-click to set the background. The Custom color chip opens a foreground picker.

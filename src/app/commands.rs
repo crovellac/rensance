@@ -1,0 +1,367 @@
+use super::{Painting, Rensance, Zoom};
+use crate::{document::Document, files};
+use eframe::egui::{self, Context, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Command {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Export,
+    Exit,
+    Undo,
+    Redo,
+}
+use Command::*;
+
+pub(super) enum Dialog {
+    Changes(Command),
+    Dimensions(u32, u32),
+    FirstImage(Document),
+    Overwrite(PathBuf, bool, Option<Command>),
+    Error(String),
+}
+
+const FILE: [(Command, &str, Key, bool); 5] = [
+    (New, "New…", Key::N, false),
+    (Open, "Open…", Key::O, false),
+    (Save, "Save", Key::S, false),
+    (SaveAs, "Save As…", Key::S, true),
+    (Export, "Export copy…", Key::E, false),
+];
+const EDIT: [(Command, &str, Key, bool); 2] =
+    [(Undo, "Undo", Key::Z, false), (Redo, "Redo", Key::Y, false)];
+
+fn shortcut(key: Key, shift: bool) -> KeyboardShortcut {
+    KeyboardShortcut::new(
+        Modifiers {
+            shift,
+            ..Modifiers::COMMAND
+        },
+        key,
+    )
+}
+
+impl Rensance {
+    fn enabled(&self, cmd: Command) -> bool {
+        let history = &self.painting.document.history;
+        match cmd {
+            Undo => history.can_undo(),
+            Redo => history.can_redo(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn command_menu(&mut self, ui: &mut Ui, file: bool) {
+        let entries: &[_] = if file { &FILE } else { &EDIT };
+        for &(cmd, title, key, shift) in entries {
+            let button = egui::Button::new(title)
+                .shortcut_text(ui.ctx().format_shortcut(&shortcut(key, shift)));
+            if ui.add_enabled(self.enabled(cmd), button).clicked() {
+                self.request(cmd, ui.ctx());
+                ui.close();
+            }
+        }
+        if file {
+            ui.separator();
+            if ui.button("Exit").clicked() {
+                self.request(Exit, ui.ctx());
+                ui.close();
+            }
+        }
+    }
+
+    pub(super) fn shortcuts(&mut self, ctx: &Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            if self.dialog.is_none() && !self.painting.document.history.modified() {
+                return;
+            }
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self.dialog.is_none() {
+                self.request(Exit, ctx);
+            }
+            return;
+        }
+        if self.dialog.is_some() || ctx.wants_keyboard_input() {
+            return;
+        }
+        // Consume the more specific shifted combinations first.
+        for (cmd, _, key, shift) in [(Redo, "", Key::Z, true)]
+            .into_iter()
+            .chain(FILE.into_iter().rev())
+            .chain(EDIT)
+        {
+            if ctx.input_mut(|i| i.consume_shortcut(&shortcut(key, shift))) {
+                if self.enabled(cmd) {
+                    self.request(cmd, ctx);
+                }
+                break;
+            }
+        }
+    }
+
+    fn request(&mut self, cmd: Command, ctx: &Context) {
+        self.painting.finish();
+        if matches!(cmd, New | Open | Exit) && self.painting.document.history.modified() {
+            self.dialog = Some(Dialog::Changes(cmd));
+        } else {
+            self.execute(cmd, ctx);
+        }
+    }
+
+    fn replace(&mut self, doc: Document, path: Option<PathBuf>) {
+        self.painting = Painting::new(doc);
+        self.path = path;
+        self.zoom = Zoom::Fit;
+        self.zoom_anchor = None;
+    }
+
+    fn execute(&mut self, cmd: Command, ctx: &Context) {
+        match cmd {
+            Undo | Redo => self.painting.document.step(cmd == Redo),
+            New => self.dialog = Some(Dialog::Dimensions(self.new_size.0, self.new_size.1)),
+            Open => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Images", files::EXTENSIONS)
+                    .pick_file()
+                {
+                    match files::open(&path, ctx.input(|i| i.max_texture_side)) {
+                        Ok(opened) if opened.multiple => {
+                            self.dialog = Some(Dialog::FirstImage(opened.document))
+                        }
+                        Ok(opened) => self.replace(opened.document, Some(path)),
+                        Err(err) => {
+                            self.dialog = Some(Dialog::Error(format!(
+                                "Could not open {}.\n{err}",
+                                path.display()
+                            )))
+                        }
+                    }
+                }
+            }
+            Save | SaveAs | Export => self.choose_save(cmd, None, ctx),
+            Exit => {
+                self.closing = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn choose_save(&mut self, cmd: Command, after: Option<Command>, ctx: &Context) {
+        if cmd == Save
+            && let Some(path) = self.path.clone()
+        {
+            self.write(path, false, after, ctx);
+            return;
+        }
+        let name = self
+            .path
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .unwrap_or("Untitled".as_ref())
+            .to_string_lossy();
+        let export = cmd == Export;
+        let suggested = if export {
+            format!("{name}-copy.png")
+        } else {
+            format!("{name}.png")
+        };
+        let Some(mut path) = rfd::FileDialog::new()
+            .set_title(if export {
+                "Export copy — choose extension"
+            } else {
+                "Save As — choose extension"
+            })
+            .add_filter("PNG, JPEG, GIF or TIFF", files::EXTENSIONS)
+            .set_file_name(suggested)
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("png");
+            if path.exists() {
+                self.dialog = Some(Dialog::Overwrite(path, export, after));
+                return;
+            }
+        }
+        self.write(path, export, after, ctx);
+    }
+
+    fn write(&mut self, path: PathBuf, export: bool, after: Option<Command>, ctx: &Context) {
+        if export
+            && self.path.as_ref().is_some_and(|current| {
+                current == &path
+                    || current
+                        .canonicalize()
+                        .is_ok_and(|p| path.canonicalize().is_ok_and(|dest| dest == p))
+            })
+        {
+            self.dialog = Some(Dialog::Error(
+                "Choose a different file for the exported copy.".into(),
+            ));
+            return;
+        }
+        match files::save(&path, &self.painting.document) {
+            Ok(()) => {
+                if !export {
+                    self.path = Some(path);
+                    self.painting.document.history.mark_saved();
+                }
+                if let Some(cmd) = after {
+                    self.execute(cmd, ctx);
+                }
+            }
+            Err(err) => {
+                self.dialog = Some(Dialog::Error(format!(
+                    "Could not save {}.\n{err}",
+                    path.display()
+                )))
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn show_dialog(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.dialog.take() else {
+            return;
+        };
+        let limit = ctx.input(|i| i.max_texture_side);
+        let modal =
+            egui::Modal::new("document dialog".into()).show(ctx, |ui| dialog.show(ui, limit));
+        use Choice::*;
+        match (modal.inner, dialog) {
+            (Pending, d) if !modal.should_close() => self.dialog = Some(d),
+            (Accept, Dialog::Changes(cmd)) => self.choose_save(Save, Some(cmd), ctx),
+            (Discard, Dialog::Changes(cmd)) => self.execute(cmd, ctx),
+            (Accept, Dialog::Dimensions(w, h)) => {
+                self.new_size = (w, h);
+                self.replace(Document::blank(w as usize, h as usize), None);
+            }
+            (Accept, Dialog::FirstImage(doc)) => self.replace(doc, None),
+            (Accept, Dialog::Overwrite(path, export, after)) => {
+                self.write(path, export, after, ctx)
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Choice {
+    Pending,
+    Accept,
+    Discard,
+    Cancel,
+}
+
+impl Dialog {
+    fn show(&mut self, ui: &mut Ui, limit: usize) -> Choice {
+        use Choice::*;
+        ui.set_max_width(400.);
+        let mut enabled = true;
+        let action = match self {
+            Self::Changes(_) => {
+                ui.heading("Save changes before continuing?");
+                ui.label("Discarding will lose your unsaved edits.");
+                "Save"
+            }
+            Self::Dimensions(w, h) => {
+                ui.heading("New image");
+                ui.horizontal(|ui| {
+                    ui.label("Width");
+                    ui.add(egui::DragValue::new(w).range(1..=8192).suffix(" px"));
+                    ui.label("Height");
+                    ui.add(egui::DragValue::new(h).range(1..=8192).suffix(" px"));
+                });
+                if let Err(err) = files::validate(*w, *h, limit) {
+                    enabled = false;
+                    ui.label(err.to_string());
+                }
+                "Create"
+            }
+            Self::FirstImage(_) => {
+                ui.heading("Open only the first image?");
+                ui.label("This file has multiple frames or pages. Only the first will open as an untitled image.");
+                "Open first image"
+            }
+            Self::Overwrite(path, ..) => {
+                ui.heading("Replace existing file?");
+                ui.label(path.display().to_string());
+                "Replace"
+            }
+            Self::Error(err) => {
+                ui.heading("File error");
+                ui.label(err.as_str());
+                return if ui.button("OK").clicked() {
+                    Cancel
+                } else {
+                    Pending
+                };
+            }
+        };
+        ui.horizontal(|ui| {
+            if ui.add_enabled(enabled, egui::Button::new(action)).clicked() {
+                Accept
+            } else if matches!(self, Self::Changes(_)) && ui.button("Discard").clicked() {
+                Discard
+            } else if ui.button("Cancel").clicked() {
+                Cancel
+            } else {
+                Pending
+            }
+        })
+        .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_save_never_continues_to_exit_and_export_keeps_save_point() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.replace(Document::blank(4, 4), None);
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("sample.png");
+        app.write(original.clone(), false, None, &ctx);
+        app.painting
+            .document
+            .line((0, 0), (3, 3), 1, [0, 0, 0, 255]);
+        for cmd in [New, Open, Exit] {
+            app.request(cmd, &ctx);
+            assert!(matches!(app.dialog.take(),Some(Dialog::Changes(c)) if c==cmd));
+        }
+        app.write(
+            dir.path().join("missing").join("file.png"),
+            false,
+            Some(Exit),
+            &ctx,
+        );
+        assert!(matches!(app.dialog.take(), Some(Dialog::Error(_))));
+        assert!(!app.closing);
+        let copy = dir.path().join("copy.png");
+        app.write(copy.clone(), true, None, &ctx);
+        assert_eq!(app.path.as_ref(), Some(&original));
+        assert!(app.painting.document.history.modified());
+        assert_eq!(
+            files::open(&copy, 8192).unwrap().document.pixels()[0],
+            [0, 0, 0, 255]
+        );
+        assert_eq!(
+            files::open(&original, 8192).unwrap().document.pixels()[0],
+            [255; 4]
+        );
+        app.request(Save, &ctx);
+        assert!(!app.painting.document.history.modified());
+        assert_eq!(
+            files::open(&original, 8192).unwrap().document.pixels()[0],
+            [0, 0, 0, 255]
+        );
+    }
+}

@@ -7,3 +7,8 @@ description = "A desktop raster editor for quick picture edits and pixel art"
 
 [dependencies]
 eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "tiff"] }
+tiff = "0.11"
+gif = "0.14"
+rfd = "0.15"
+tempfile = "3"

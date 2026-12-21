@@ -1,5 +1,6 @@
+mod commands;
 use crate::{
-    canvas::{self, SIZE, Zoom},
+    canvas::{self, Zoom},
     icons::{self, TOOLS, Tool},
     painting::{Brush, Painting},
 };
@@ -7,6 +8,10 @@ use eframe::egui::{self, Color32, Context, Frame, Rect, Sense, Stroke, StrokeKin
 
 #[derive(Default)]
 pub struct Rensance {
+    path: Option<std::path::PathBuf>,
+    dialog: Option<commands::Dialog>,
+    closing: bool,
+    new_size: (u32, u32),
     zoom: Zoom,
     zoom_anchor: Option<egui::Vec2>,
     painting: Painting,
@@ -40,6 +45,10 @@ impl Rensance {
             });
         }
         Self {
+            new_size: (
+                crate::document::WIDTH as u32,
+                crate::document::HEIGHT as u32,
+            ),
             foreground: Color32::BLACK,
             pencil_size: 1,
             eraser_size: 12,
@@ -50,15 +59,11 @@ impl Rensance {
 
     fn menus(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                pending(ui, &["New…", "Open…", "Save project…", "Export image…"]);
-                ui.separator();
-                if ui.button("Exit").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
+            ui.menu_button("File", |ui| self.command_menu(ui, true));
             ui.menu_button("Edit", |ui| {
-                pending(ui, &["Undo", "Redo", "Cut", "Copy", "Paste"])
+                self.command_menu(ui, false);
+                ui.separator();
+                pending(ui, &["Cut", "Copy", "Paste"]);
             });
             ui.menu_button("View", |ui| {
                 ui.selectable_value(&mut self.zoom, Zoom::Fit, "Fit to window");
@@ -200,8 +205,9 @@ impl Rensance {
         use egui::{CursorIcon, emath::GuiRounding, scroll_area::ScrollSource};
         let available = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
-        let size = self.zoom.display_size(available, ppp);
-        let scale = size.x / SIZE.x;
+        let dimensions = self.painting.dimensions();
+        let size = self.zoom.display_size(dimensions, available, ppp);
+        let scale = size.x / dimensions.x;
         let hand = self.tool == Tool::Hand;
         let brush = match self.tool {
             Tool::Pencil => Some(Brush {
@@ -241,7 +247,7 @@ impl Rensance {
                 let paper = Rect::from_min_size(origin, size);
                 let pixel = response
                     .hover_pos()
-                    .and_then(|pos| canvas::pixel_at(paper, pos));
+                    .and_then(|pos| canvas::pixel_at(dimensions, paper, pos));
                 if pixel.is_some() {
                     ui.ctx().set_cursor_icon(match self.tool {
                         Tool::Hand if response.dragged() => CursorIcon::Grabbing,
@@ -258,20 +264,18 @@ impl Rensance {
                     let current = scale * ppp * 100.;
                     let levels = [50, 100, 200, 400, 800];
                     let next = if response.clicked() {
-                        levels
-                            .into_iter()
-                            .find(|&z| z as f32 > current + 0.01)
-                            .unwrap_or(800)
+                        levels.into_iter().find(|&z| z as f32 > current + 0.01)
                     } else {
                         levels
                             .into_iter()
                             .rev()
                             .find(|&z| (z as f32) < current - 0.01)
-                            .unwrap_or(50)
                     };
-                    self.zoom = Zoom::Percent(next);
-                    self.zoom_anchor = Some(vec2(x as f32 + 0.5, y as f32 + 0.5) / SIZE);
-                    ui.ctx().request_repaint();
+                    if let Some(next) = next {
+                        self.zoom = Zoom::Percent(next);
+                        self.zoom_anchor = Some(vec2(x as f32 + 0.5, y as f32 + 0.5) / dimensions);
+                        ui.ctx().request_repaint();
+                    }
                 }
                 self.painting.input(&response, paper, brush);
                 ui.painter().rect_filled(
@@ -295,6 +299,7 @@ impl Rensance {
 
 impl eframe::App for Rensance {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.shortcuts(ctx);
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menus(ui));
         egui::TopBottomPanel::top("settings").show(ctx, |ui| self.settings(ui));
         if !self.hide_colors {
@@ -331,7 +336,11 @@ impl eframe::App for Rensance {
                     ui.add_space(6.);
                     ui.label(self.painting.document.layer_name());
                     ui.separator();
-                    ui.label("Saving unavailable");
+                    ui.label(if self.painting.document.history.modified() {
+                        "Modified"
+                    } else {
+                        "Ready"
+                    });
                     if let Some((x, y)) = pixel {
                         ui.separator();
                         ui.label(format!("{x}, {y}"));
@@ -342,7 +351,10 @@ impl eframe::App for Rensance {
                         ui.selectable_value(&mut self.zoom, Zoom::Fit, "Fit");
                         ui.label(format!("{:.0}%", zoom * 100.));
                         ui.separator();
-                        ui.label(format!("{} × {} px", SIZE.x, SIZE.y));
+                        ui.label(format!(
+                            "{} × {} px",
+                            self.painting.document.width, self.painting.document.height
+                        ));
                     });
                 });
             });
@@ -354,8 +366,23 @@ impl eframe::App for Rensance {
                 ui.heading(concat!("Rensance ", env!("CARGO_PKG_VERSION")));
                 ui.label("Quick edits and pixel art.");
                 ui.label("Use the pencil, eraser, magnifier and hand.");
-                ui.label("Work is lost on exit. Saving is still in development.");
+                ui.label("PNG, JPEG, static GIF and single-page TIFF");
             });
+        self.show_dialog(ctx);
+        let name = self
+            .path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .unwrap_or("Untitled".as_ref())
+            .to_string_lossy();
+        let mark = if self.painting.document.history.modified() {
+            "*"
+        } else {
+            ""
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "{mark}{name} - Rensance"
+        )));
     }
 }
 
