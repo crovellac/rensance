@@ -1,4 +1,4 @@
-use crate::document::Document;
+use crate::{document::Document, project};
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, ImageReader};
 use std::{
     fs::File,
@@ -40,6 +40,12 @@ pub struct Opened {
 }
 
 pub fn open(path: &Path, limit: usize) -> Result<Opened> {
+    if project::is_project(path) {
+        return Ok(Opened {
+            document: project::open(path, limit)?,
+            multiple: false,
+        });
+    }
     let expected = format(path)?;
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     if reader.format() != Some(expected) {
@@ -75,40 +81,54 @@ pub fn open(path: &Path, limit: usize) -> Result<Opened> {
 
 /// Encode beside the destination and only replace it after all writes succeed.
 pub fn save(path: &Path, doc: &Document) -> Result<()> {
-    let format = format(path)?;
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-    let (w, h) = (doc.width as u32, doc.height as u32);
-    {
-        let mut out = BufWriter::new(temp.as_file_mut());
-        let bytes = doc.pixels().as_flattened();
-        match format {
-            ImageFormat::Jpeg => {
-                let mut rgb = Vec::with_capacity(doc.pixels().len() * 3);
-                for p in doc.pixels() {
-                    let alpha = u16::from(p[3]);
-                    for c in &p[..3] {
-                        rgb.push((255 - ((255 - u16::from(*c)) * alpha + 127) / 255) as u8);
+    if project::is_project(path) {
+        project::write(temp.as_file_mut(), doc)?;
+    } else {
+        let format = format(path)?;
+        // Preserve RGB under transparent pixels when a single layer already
+        // represents the complete image.
+        let flattened;
+        let composite =
+            if doc.layers.len() == 1 && doc.layers[0].visible && doc.layers[0].opacity == 100 {
+                doc.pixels()
+            } else {
+                flattened = doc.flattened();
+                &flattened
+            };
+        let (w, h) = (doc.width as u32, doc.height as u32);
+        {
+            let mut out = BufWriter::new(temp.as_file_mut());
+            let bytes = composite.as_flattened();
+            match format {
+                ImageFormat::Jpeg => {
+                    let mut rgb = Vec::with_capacity(composite.len() * 3);
+                    for p in composite {
+                        let alpha = u16::from(p[3]);
+                        for c in &p[..3] {
+                            rgb.push((255 - ((255 - u16::from(*c)) * alpha + 127) / 255) as u8);
+                        }
                     }
+                    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92).encode(
+                        &rgb,
+                        w,
+                        h,
+                        ExtendedColorType::Rgb8,
+                    )?;
                 }
-                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92).encode(
-                    &rgb,
+                ImageFormat::Gif => image::codecs::gif::GifEncoder::new_with_speed(&mut out, 10)
+                    .encode(bytes, w, h, ExtendedColorType::Rgba8)?,
+                _ => image::write_buffer_with_format(
+                    &mut out,
+                    bytes,
                     w,
                     h,
-                    ExtendedColorType::Rgb8,
-                )?;
+                    ExtendedColorType::Rgba8,
+                    format,
+                )?,
             }
-            ImageFormat::Gif => image::codecs::gif::GifEncoder::new_with_speed(&mut out, 10)
-                .encode(bytes, w, h, ExtendedColorType::Rgba8)?,
-            _ => image::write_buffer_with_format(
-                &mut out,
-                bytes,
-                w,
-                h,
-                ExtendedColorType::Rgba8,
-                format,
-            )?,
+            out.flush()?;
         }
-        out.flush()?;
     }
     if let Ok(meta) = path.metadata() {
         temp.as_file().set_permissions(meta.permissions())?;

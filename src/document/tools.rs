@@ -104,7 +104,7 @@ impl Document {
         let index = y * self.width + x;
         let pixel = &mut self.layers[self.active].pixels[index];
         if *pixel != color {
-            self.history.record(index, *pixel);
+            self.history.record(self.active, index, *pixel);
             *pixel = color;
             Region::include(&mut self.dirty, [x, y], [x, y]);
         }

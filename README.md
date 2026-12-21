@@ -12,7 +12,21 @@ Install [stable Rust](https://rustup.rs/) and a native linker. On Ubuntu, instal
 cargo run --locked
 ```
 
-## Milestone 4 — Drawing tools
+## Milestone 5 — Layers and projects
+
+Open [docs/sunset.rens](docs/sunset.rens) with File → Open. Select **Sun**, adjust its opacity and click **Up** to bring it in front of the mountains. Undo restores the previous order.
+
+- Click a name or thumbnail to select the drawing layer. The top row appears in front. Double-click a name to rename it.
+- **Add** inserts a transparent layer above the selection. **Duplicate** makes an independent copy. **Delete** keeps at least one layer.
+- Use the checkboxes to show or hide layers. Drawing is disabled on hidden and zero-opacity layers. **Up** and **Down** move the selected layer one position.
+- **Merge** combines the selected layer with the visible layer directly below it. Both must be visible. **Layers → Flatten image** combines all visible layers and removes hidden ones after confirmation. Both operations support undo.
+- Close the panel with × and restore it from View or Layers.
+
+**Save** a layered document as `.rens` to preserve every layer, including hidden pixels, names, visibility, opacity, order and the active layer. When you add layers to an ordinary image, Save prompts for a project file. **Export copy** creates a flat image from visible layers without changing the project. Undo history lasts for the current session.
+
+Layer storage is limited to 128 layers or 256 MiB of uncompressed RGBA data, whichever comes first. Large canvases support fewer layers.
+
+## Drawing tools
 
 To circle a detail in a picture, open it, click the red swatch and choose Ellipse → Outline. Set the width in image pixels, drag around the detail, then use File → Export copy. Try a wider stroke when viewing a large photo at a small zoom.
 
@@ -38,12 +52,12 @@ Open an image or start with the white 1280 × 720 canvas. File → New lets you 
 | Save | Ctrl+S | Cmd+S |
 | Save As | Ctrl+Shift+S | Cmd+Shift+S |
 | Export copy | Ctrl+E | Cmd+E |
-| Undo stroke | Ctrl+Z | Cmd+Z |
-| Redo stroke | Ctrl+Y or Ctrl+Shift+Z | Cmd+Y or Cmd+Shift+Z |
+| Undo | Ctrl+Z | Cmd+Z |
+| Redo | Ctrl+Y or Ctrl+Shift+Z | Cmd+Y or Cmd+Shift+Z |
 
 **Save** updates the current file. **Save As** switches to a new file. **Export copy** writes a separate image and leaves the current filename and unsaved status alone. An asterisk in the window title indicates unsaved edits. New, Open and Exit offer to save them first.
 
-Choose the format by typing the filename extension. PNG is the default. Use PNG or TIFF for lossless 8-bit RGBA. JPEG uses quality 92 with a white backing. Static GIF uses a limited palette and binary transparency. Files with multiple frames or pages prompt before importing only the first image into an untitled document. Metadata and higher bit depths are not preserved. Use Export copy to keep original files intact.
+Choose the format by typing the filename extension. PNG is the default for flat image exports. Use PNG or TIFF for lossless 8-bit RGBA. JPEG uses quality 92 with a white backing. Static GIF uses a limited palette and binary transparency. Files with multiple frames or pages prompt before importing only the first image into an untitled document. Metadata and higher bit depths are not preserved. Use Export copy to keep original files intact.
 
 On Linux the native chooser uses the XDG desktop portal or Zenity.
 
@@ -52,11 +66,11 @@ On Linux the native chooser uses the XDG desktop portal or Zenity.
 - Select the pencil and drag with the left or right mouse button to draw with the foreground or background color.
 - Left-click a swatch to set the foreground or right-click to set the background. The Custom color chip opens a foreground picker.
 - Use the size slider or presets to select a hard-edged tip from 1 to 64 px. The pencil and eraser remember separate sizes during the session.
-- Erasing makes pixels transparent. They appear white against the current canvas backing.
+- Erasing makes pixels transparent. Lower layers show through. A checkerboard shows remaining transparency and is excluded from exports.
 - Use the magnifier to zoom in with a left click or out with a right click. Drag with the hand to pan. Fit adapts to window size. At 100% one image pixel covers one display pixel.
 - For pixel art, select View → 800% and a 1 px pencil.
 
-The selection and text buttons are previews. Layer controls are planned for Milestone 5. See the [roadmap](ROADMAP.md) and [architecture](ARCHITECTURE.md).
+The selection and text buttons are previews. See the [roadmap](ROADMAP.md) and [architecture](ARCHITECTURE.md).
 
 ## Checks
 

@@ -7,6 +7,7 @@ mod files;
 mod history;
 mod icons;
 mod painting;
+mod project;
 
 use eframe::egui;
 

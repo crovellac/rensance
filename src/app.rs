@@ -1,4 +1,5 @@
 mod commands;
+mod layers;
 use crate::{
     canvas::{self, Zoom},
     document::tools::Shape,
@@ -16,6 +17,7 @@ pub struct Rensance {
     zoom: Zoom,
     zoom_anchor: Option<egui::Vec2>,
     painting: Painting,
+    panel: layers::Panel,
     pencil_size: u32,
     eraser_size: u32,
     brush_size: u32,
@@ -88,13 +90,12 @@ impl Rensance {
                 ui.separator();
                 ui.toggle_value(&mut self.hide_tools, "Hide toolbox");
                 ui.toggle_value(&mut self.hide_colors, "Hide colors");
+                ui.toggle_value(&mut self.panel.hidden, "Hide layers panel");
             });
             ui.menu_button("Image", |ui| {
                 pending(ui, &["Resize image…", "Canvas size…", "Crop to selection"])
             });
-            ui.menu_button("Layers", |ui| {
-                pending(ui, &["Add layer", "Delete layer", "Move up", "Move down"])
-            });
+            ui.menu_button("Layers", |ui| self.layer_menu(ui));
             ui.menu_button("Help", |ui| {
                 if ui.button("About Rensance").clicked() {
                     self.about = true;
@@ -287,7 +288,12 @@ impl Rensance {
         let size = self.zoom.display_size(dimensions, available, ppp);
         let scale = size.x / dimensions.x;
         let hand = self.tool == Tool::Hand;
-        let brush = self.brush();
+        let layer = &self.painting.document.layers[self.painting.document.active];
+        let brush = if self.tool == Tool::Dropper || (layer.visible && layer.opacity > 0) {
+            self.brush()
+        } else {
+            None
+        };
         let mut scroll = egui::ScrollArea::both()
             .scroll_source(ScrollSource {
                 drag: false,
@@ -388,6 +394,13 @@ impl eframe::App for Rensance {
                 .frame(Frame::side_top_panel(&ctx.style()).inner_margin(6))
                 .show(ctx, |ui| self.toolbox(ui));
         }
+        if !self.panel.hidden {
+            egui::SidePanel::right("layers")
+                .exact_width(208.)
+                .resizable(false)
+                .frame(Frame::side_top_panel(&ctx.style()).inner_margin(6))
+                .show(ctx, |ui| self.layer_panel(ui));
+        }
         let workspace = if ctx.style().visuals.dark_mode {
             Color32::from_gray(47)
         } else {
@@ -408,14 +421,24 @@ impl eframe::App for Rensance {
                     .inner;
                 ui.horizontal(|ui| {
                     ui.add_space(6.);
-                    ui.label(self.painting.document.layer_name());
-                    ui.separator();
+                    let layer = &self.painting.document.layers[self.painting.document.active];
+                    if !layer.visible || layer.opacity == 0 {
+                        ui.label("Hidden");
+                    } else if ui.available_width() > 540. {
+                        ui.add(
+                            egui::Label::new(layer.name.chars().take(18).collect::<String>())
+                                .truncate(),
+                        )
+                        .on_hover_text(&layer.name);
+                    }
                     ui.label(if self.painting.document.history.modified() {
                         "Modified"
                     } else {
                         "Ready"
                     });
-                    if let Some((x, y)) = pixel {
+                    if ui.available_width() > 310.
+                        && let Some((x, y)) = pixel
+                    {
                         ui.separator();
                         ui.label(format!("{x}, {y}"));
                     }
@@ -440,7 +463,7 @@ impl eframe::App for Rensance {
                 ui.heading(concat!("Rensance ", env!("CARGO_PKG_VERSION")));
                 ui.label("Quick edits and pixel art.");
                 ui.label("Drag to draw shapes. Press Escape to cancel a shape.");
-                ui.label("PNG, JPEG, static GIF and single-page TIFF");
+                ui.label("Rensance projects, PNG, JPEG, static GIF and TIFF");
             });
         self.show_dialog(ctx);
         let name = self
@@ -678,7 +701,7 @@ mod tests {
         }
         for (tool, button_id, color) in [
             (Tool::Pencil, PointerButton::Secondary, Color32::RED),
-            (Tool::Eraser, PointerButton::Primary, Color32::WHITE),
+            (Tool::Eraser, PointerButton::Primary, Color32::TRANSPARENT),
         ] {
             app.tool = tool;
             app.eraser_size = 1;

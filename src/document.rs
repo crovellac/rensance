@@ -1,21 +1,18 @@
 //! CPU raster storage. Coordinates are document pixels, independent of the UI.
+pub mod layers;
 pub mod tools;
+pub use layers::Layer;
 pub const WIDTH: usize = 1280;
 pub const HEIGHT: usize = 720;
 pub type Pixel = [u8; 4];
 pub type Point = (u32, u32);
 
-struct Layer {
-    name: String,
-    pixels: Vec<Pixel>,
-}
-
 pub struct Document {
     pub width: usize,
     pub height: usize,
     pub history: crate::history::History,
-    layers: Vec<Layer>,
-    active: usize,
+    pub layers: Vec<Layer>,
+    pub active: usize,
     dirty: Option<Region>,
 }
 
@@ -27,7 +24,7 @@ pub struct Region {
 }
 
 impl Region {
-    fn include(region: &mut Option<Self>, min: [usize; 2], max: [usize; 2]) {
+    pub(crate) fn include(region: &mut Option<Self>, min: [usize; 2], max: [usize; 2]) {
         let dirty = region.get_or_insert(Region { min, max });
         for axis in 0..2 {
             dirty.min[axis] = dirty.min[axis].min(min[axis]);
@@ -53,15 +50,20 @@ impl Document {
 
     pub fn from_pixels(width: usize, height: usize, pixels: Vec<Pixel>) -> Self {
         assert_eq!(pixels.len(), width * height);
+        Self::from_layers(
+            width,
+            height,
+            vec![Layer::new("Background".into(), pixels)],
+            0,
+        )
+    }
+    pub fn from_layers(width: usize, height: usize, layers: Vec<Layer>, active: usize) -> Self {
         Self {
             width,
             height,
+            layers,
+            active,
             history: Default::default(),
-            layers: vec![Layer {
-                name: "Background".into(),
-                pixels,
-            }],
-            active: 0,
             dirty: Some(Region {
                 min: [0, 0],
                 max: [width - 1, height - 1],
@@ -74,11 +76,13 @@ impl Document {
     }
 
     pub fn step(&mut self, redo: bool) {
-        self.history
-            .step(redo, &mut self.layers[self.active].pixels, |index| {
-                let point = [index % self.width, index / self.width];
-                Region::include(&mut self.dirty, point, point);
-            });
+        self.history.step(
+            redo,
+            &mut self.layers,
+            &mut self.active,
+            self.width,
+            &mut self.dirty,
+        );
     }
 
     pub fn layer_name(&self) -> &str {
@@ -107,7 +111,7 @@ impl Document {
                 if dx * dx + dy * dy <= d * d {
                     let index = row * self.width + col;
                     if pixels[index] != color {
-                        self.history.record(index, pixels[index]);
+                        self.history.record(self.active, index, pixels[index]);
                         pixels[index] = color;
                     }
                 }
@@ -116,26 +120,13 @@ impl Document {
     }
 
     pub fn sample(&self, (x, y): Point) -> Pixel {
-        let mut out = [255u8; 4];
-        for layer in &self.layers {
-            let src = layer.pixels[y as usize * self.width + x as usize];
-            match src[3] {
-                0 => {}
-                255 => out = src,
-                alpha => {
-                    let a = u32::from(alpha);
-                    for i in 0..3 {
-                        out[i] = ((u32::from(src[i]) * a + u32::from(out[i]) * (255 - a) + 127)
-                            / 255) as u8;
-                    }
-                }
-            }
-        }
-        out
+        self.composite_at(y as usize * self.width + x as usize)
     }
 
-    /// Source-over on a white display matte. Erasing leaves transparent pixels
-    /// in storage, so lower layers show through when present.
+    pub fn invalidate(&mut self, region: &Region) {
+        Region::include(&mut self.dirty, region.min, region.max);
+    }
+
     pub fn take_update(&mut self) -> Option<(Region, Vec<u8>)> {
         let area = self.dirty.take()?;
         let [w, h] = area.size();
@@ -208,6 +199,8 @@ mod tests {
         };
         doc.line((0, 0), (1, 0), 1, RED);
         doc.layers.push(Layer {
+            visible: true,
+            opacity: 100,
             name: "Top".into(),
             pixels: vec![[0; 4]; WIDTH * HEIGHT],
         });

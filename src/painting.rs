@@ -1,7 +1,7 @@
 use crate::{
     canvas,
     document::{
-        Document, Pixel, Point,
+        Document, Pixel, Point, Region,
         tools::{Figure, Shape},
     },
 };
@@ -93,6 +93,7 @@ impl Stroke {
 pub struct Painting {
     pub document: Document,
     texture: Option<TextureHandle>,
+    checker: Option<TextureHandle>,
     stroke: Option<Stroke>,
 }
 
@@ -101,6 +102,7 @@ impl Painting {
         Self {
             document,
             texture: None,
+            checker: None,
             stroke: None,
         }
     }
@@ -240,14 +242,7 @@ impl Painting {
         picked
     }
 
-    fn preview(&self, ui: &Ui, paper: Rect) {
-        let Some(figure) = self
-            .stroke
-            .as_ref()
-            .and_then(|s| s.figure(&self.document, ui.input(|i| i.modifiers.shift)))
-        else {
-            return;
-        };
+    fn preview(&self, figure: Figure, ui: &Ui, paper: Rect) {
         let scale = paper.size() / self.dimensions();
         let [r, g, b, _] = figure.color;
         let color = egui::Color32::from_rgb(r, g, b);
@@ -268,14 +263,63 @@ impl Painting {
             minification: egui::TextureFilter::Linear,
             ..TextureOptions::NEAREST
         };
-        if let Some((region, bytes)) = self.document.take_update() {
-            let image = ColorImage::from_rgba_premultiplied(region.size(), &bytes);
+        let figure = self
+            .stroke
+            .as_ref()
+            .and_then(|s| s.figure(&self.document, ui.input(|i| i.modifiers.shift)));
+        let doc = &mut self.document;
+        let simple = doc.active + 1 == doc.layers.len() && doc.layers[doc.active].opacity == 100;
+        // Opaque top-layer previews can use a mesh. Otherwise replace only
+        // the preview runs in the display buffer, never in history or storage.
+        let mut spans = Vec::new();
+        let mut bounds = None;
+        if !simple && let Some(shape) = figure {
+            shape.spans((doc.width, doc.height), |row, left, right| {
+                if left < right {
+                    let (x, y, end) = (left as usize, row as usize, right as usize);
+                    Region::include(&mut bounds, [x, y], [end - 1, y]);
+                    spans.push((x, y, end));
+                }
+            });
+        }
+        if let Some(area) = &bounds {
+            doc.invalidate(area);
+        }
+        if let Some((region, mut bytes)) = doc.take_update() {
+            if let (Some(area), Some(shape)) = (bounds, figure) {
+                let stride = region.size()[0];
+                for (left, y, right) in spans {
+                    for x in left..right {
+                        let offset = ((y - region.min[1]) * stride + x - region.min[0]) * 4;
+                        bytes[offset..offset + 4]
+                            .copy_from_slice(&doc.preview_pixel(y * doc.width + x, shape.color));
+                    }
+                }
+                // The next frame must restore the old preview, including on Escape.
+                doc.invalidate(&area);
+            }
+            let image = ColorImage::from_rgba_unmultiplied(region.size(), &bytes);
             if let Some(texture) = &mut self.texture {
                 texture.set_partial(region.min, image, options);
             } else {
                 self.texture = Some(ui.ctx().load_texture("document", image, options));
             }
         }
+        let checker = self.checker.get_or_insert_with(|| {
+            let a = egui::Color32::from_gray(238);
+            let b = egui::Color32::from_gray(194);
+            ui.ctx().load_texture(
+                "transparency",
+                ColorImage::new([2, 2], vec![a, b, b, a]),
+                TextureOptions::NEAREST_REPEAT,
+            )
+        });
+        ui.painter().image(
+            checker.id(),
+            paper,
+            Rect::from_min_size(egui::Pos2::ZERO, paper.size() / 16.),
+            egui::Color32::WHITE,
+        );
         if let Some(texture) = &self.texture {
             ui.painter().image(
                 texture.id(),
@@ -284,6 +328,8 @@ impl Painting {
                 egui::Color32::WHITE,
             );
         }
-        self.preview(ui, paper);
+        if simple && let Some(shape) = figure {
+            self.preview(shape, ui, paper);
+        }
     }
 }

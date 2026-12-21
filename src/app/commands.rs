@@ -1,4 +1,5 @@
 use super::{Painting, Rensance, Zoom};
+use crate::project::is_project;
 use crate::{document::Document, files};
 use eframe::egui::{self, Context, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand};
 use std::path::PathBuf;
@@ -18,6 +19,8 @@ use Command::*;
 
 pub(super) enum Dialog {
     Changes(Command),
+    Rename(String),
+    Flatten,
     Dimensions(u32, u32),
     FirstImage(Document),
     Overwrite(PathBuf, bool, Option<Command>),
@@ -124,7 +127,10 @@ impl Rensance {
             New => self.dialog = Some(Dialog::Dimensions(self.new_size.0, self.new_size.1)),
             Open => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Images", files::EXTENSIONS)
+                    .add_filter(
+                        "Images and projects",
+                        &["rens", "png", "jpg", "jpeg", "gif", "tif", "tiff"],
+                    )
                     .pick_file()
                 {
                     match files::open(&path, ctx.input(|i| i.max_texture_side)) {
@@ -151,8 +157,10 @@ impl Rensance {
     }
 
     fn choose_save(&mut self, cmd: Command, after: Option<Command>, ctx: &Context) {
+        let layered = self.painting.document.needs_project();
         if cmd == Save
             && let Some(path) = self.path.clone()
+            && (!layered || is_project(&path))
         {
             self.write(path, false, after, ctx);
             return;
@@ -164,25 +172,39 @@ impl Rensance {
             .unwrap_or("Untitled".as_ref())
             .to_string_lossy();
         let export = cmd == Export;
-        let suggested = if export {
-            format!("{name}-copy.png")
+        let project = !export && (layered || self.path.as_deref().is_some_and(is_project));
+        let (title, filter, extensions, suggested) = if project {
+            (
+                "Save Rensance project",
+                "Rensance project",
+                &["rens"][..],
+                format!("{name}.rens"),
+            )
+        } else if export {
+            (
+                "Export copy — choose extension",
+                "PNG, JPEG, GIF or TIFF",
+                files::EXTENSIONS,
+                format!("{name}-copy.png"),
+            )
         } else {
-            format!("{name}.png")
+            (
+                "Save As — choose extension",
+                "Images and projects",
+                &["png", "jpg", "jpeg", "gif", "tif", "tiff", "rens"][..],
+                format!("{name}.png"),
+            )
         };
         let Some(mut path) = rfd::FileDialog::new()
-            .set_title(if export {
-                "Export copy — choose extension"
-            } else {
-                "Save As — choose extension"
-            })
-            .add_filter("PNG, JPEG, GIF or TIFF", files::EXTENSIONS)
+            .set_title(title)
+            .add_filter(filter, extensions)
             .set_file_name(suggested)
             .save_file()
         else {
             return;
         };
         if path.extension().is_none() {
-            path.set_extension("png");
+            path.set_extension(if project { "rens" } else { "png" });
             if path.exists() {
                 self.dialog = Some(Dialog::Overwrite(path, export, after));
                 return;
@@ -192,6 +214,18 @@ impl Rensance {
     }
 
     fn write(&mut self, path: PathBuf, export: bool, after: Option<Command>, ctx: &Context) {
+        if !export && self.painting.document.needs_project() && !is_project(&path) {
+            self.dialog = Some(Dialog::Error(
+                "Save as .rens to keep your layers. Use Export copy for a flat image.".into(),
+            ));
+            return;
+        }
+        if export && is_project(&path) {
+            self.dialog = Some(Dialog::Error(
+                "Choose a PNG, JPEG, GIF or TIFF image for export.".into(),
+            ));
+            return;
+        }
         if export
             && self.path.as_ref().is_some_and(|current| {
                 current == &path
@@ -235,6 +269,11 @@ impl Rensance {
         use Choice::*;
         match (modal.inner, dialog) {
             (Pending, d) if !modal.should_close() => self.dialog = Some(d),
+            (Accept, Dialog::Rename(name)) => self.painting.document.rename(&name),
+            (Accept, Dialog::Flatten) => self
+                .painting
+                .document
+                .action(crate::document::layers::Action::Flatten),
             (Accept, Dialog::Changes(cmd)) => self.choose_save(Save, Some(cmd), ctx),
             (Discard, Dialog::Changes(cmd)) => self.execute(cmd, ctx),
             (Accept, Dialog::Dimensions(w, h)) => {
@@ -264,6 +303,22 @@ impl Dialog {
         ui.set_max_width(400.);
         let mut enabled = true;
         let action = match self {
+            Self::Rename(name) => {
+                ui.heading("Rename layer");
+                let r = ui.add(egui::TextEdit::singleline(name).char_limit(128));
+                enabled = !name.trim().is_empty();
+                if enabled && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    return Accept;
+                }
+                "Rename"
+            }
+            Self::Flatten => {
+                ui.heading("Flatten image?");
+                ui.label(
+                    "This combines visible layers and removes hidden layers. You can undo it.",
+                );
+                "Flatten"
+            }
             Self::Changes(_) => {
                 ui.heading("Save changes before continuing?");
                 ui.label("Discarding will lose your unsaved edits.");
@@ -321,6 +376,46 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layered_saves_protect_the_source_and_export_keeps_the_project_active() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("photo.png");
+        let project = dir.path().join("working.rens");
+        let export = dir.path().join("annotation.png");
+        app.replace(Document::blank(2, 2), None);
+        app.write(source.clone(), false, None, &ctx);
+        app.painting
+            .document
+            .action(crate::document::layers::Action::Add);
+        app.painting
+            .document
+            .line((0, 0), (1, 1), 1, [255, 0, 0, 255]);
+        app.write(source.clone(), false, Some(Exit), &ctx);
+        assert!(matches!(app.dialog.take(), Some(Dialog::Error(_))));
+        assert!(!app.closing);
+        assert_eq!(
+            files::open(&source, 8192).unwrap().document.pixels()[0],
+            [255; 4]
+        );
+        app.write(project.clone(), false, None, &ctx);
+        assert!(!app.painting.document.history.modified());
+        app.painting.document.rename("Circle");
+        app.write(export.clone(), true, None, &ctx);
+        assert!(app.painting.document.history.modified());
+        assert_eq!(app.path.as_ref(), Some(&project));
+        assert_eq!(
+            files::open(&export, 8192).unwrap().document.pixels()[0],
+            [255, 0, 0, 255]
+        );
+        app.request(Save, &ctx);
+        assert_eq!(
+            files::open(&project, 8192).unwrap().document.layer_name(),
+            "Circle"
+        );
+    }
 
     #[test]
     fn failed_save_never_continues_to_exit_and_export_keeps_save_point() {
