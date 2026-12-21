@@ -1,5 +1,6 @@
 //! CPU raster storage. Coordinates are document pixels, independent of the UI.
 pub mod layers;
+pub mod selection;
 pub mod tools;
 pub use layers::Layer;
 pub const WIDTH: usize = 1280;
@@ -13,6 +14,7 @@ pub struct Document {
     pub history: crate::history::History,
     pub layers: Vec<Layer>,
     pub active: usize,
+    pub selection: Option<selection::Selection>,
     dirty: Option<Region>,
 }
 
@@ -64,6 +66,7 @@ impl Document {
             layers,
             active,
             history: Default::default(),
+            selection: None,
             dirty: Some(Region {
                 min: [0, 0],
                 max: [width - 1, height - 1],
@@ -80,9 +83,11 @@ impl Document {
             redo,
             &mut self.layers,
             &mut self.active,
-            self.width,
+            &mut self.width,
             &mut self.dirty,
         );
+        self.height = self.layers[0].pixels.len() / self.width;
+        self.selection = None;
     }
 
     pub fn layer_name(&self) -> &str {
@@ -108,7 +113,9 @@ impl Document {
                 // Doubled pixel centers handle even and odd diameters identically.
                 let dx = 2 * (col as i32 - left) + 1 - d;
                 let dy = 2 * (row as i32 - top) + 1 - d;
-                if dx * dx + dy * dy <= d * d {
+                if dx * dx + dy * dy <= d * d
+                    && self.selection.as_ref().is_none_or(|s| s.contains(col, row))
+                {
                     let index = row * self.width + col;
                     if pixels[index] != color {
                         self.history.record(self.active, index, pixels[index]);

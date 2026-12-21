@@ -1,3 +1,4 @@
+mod marquee;
 use crate::{
     canvas,
     document::{
@@ -95,6 +96,7 @@ pub struct Painting {
     texture: Option<TextureHandle>,
     checker: Option<TextureHandle>,
     stroke: Option<Stroke>,
+    drag: Option<marquee::Drag>,
 }
 
 impl Painting {
@@ -104,12 +106,17 @@ impl Painting {
             texture: None,
             checker: None,
             stroke: None,
+            drag: None,
         }
     }
     pub fn dimensions(&self) -> egui::Vec2 {
         egui::vec2(self.document.width as f32, self.document.height as f32)
     }
+    pub fn is_drawing(&self) -> bool {
+        self.stroke.is_some()
+    }
     pub fn finish(&mut self) {
+        self.cancel_drag();
         self.stroke = None;
         self.document.history.finish();
     }
@@ -268,7 +275,9 @@ impl Painting {
             .as_ref()
             .and_then(|s| s.figure(&self.document, ui.input(|i| i.modifiers.shift)));
         let doc = &mut self.document;
-        let simple = doc.active + 1 == doc.layers.len() && doc.layers[doc.active].opacity == 100;
+        let simple = doc.selection.is_none()
+            && doc.active + 1 == doc.layers.len()
+            && doc.layers[doc.active].opacity == 100;
         // Opaque top-layer previews can use a mesh. Otherwise replace only
         // the preview runs in the display buffer, never in history or storage.
         let mut spans = Vec::new();
@@ -290,6 +299,9 @@ impl Painting {
                 let stride = region.size()[0];
                 for (left, y, right) in spans {
                     for x in left..right {
+                        if !doc.selected(x, y) {
+                            continue;
+                        }
                         let offset = ((y - region.min[1]) * stride + x - region.min[0]) * 4;
                         bytes[offset..offset + 4]
                             .copy_from_slice(&doc.preview_pixel(y * doc.width + x, shape.color));
@@ -298,9 +310,16 @@ impl Painting {
                 // The next frame must restore the old preview, including on Escape.
                 doc.invalidate(&area);
             }
+            if let Some(drag) = &self.drag {
+                drag.preview(doc, &region, &mut bytes);
+            }
             let image = ColorImage::from_rgba_unmultiplied(region.size(), &bytes);
             if let Some(texture) = &mut self.texture {
-                texture.set_partial(region.min, image, options);
+                if texture.size() != [doc.width, doc.height] {
+                    texture.set(image, options);
+                } else {
+                    texture.set_partial(region.min, image, options);
+                }
             } else {
                 self.texture = Some(ui.ctx().load_texture("document", image, options));
             }

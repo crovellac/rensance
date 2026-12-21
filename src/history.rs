@@ -4,6 +4,10 @@ use std::collections::VecDeque;
 
 pub enum Change {
     Pixels(Vec<(u32, Pixel)>),
+    Canvas {
+        layers: Vec<Layer>,
+        width: usize,
+    },
     Name(usize, String),
     Visibility(usize, bool),
     Opacity(usize, u8),
@@ -20,12 +24,21 @@ impl Change {
     fn bytes(&self) -> usize {
         match self {
             Self::Pixels(data) => data.capacity() * size_of::<(u32, Pixel)>(),
-            Self::Replace { layers, .. } => layers.iter().map(|l| l.pixels.capacity() * 4).sum(),
+            Self::Canvas { layers, .. } | Self::Replace { layers, .. } => {
+                layers.iter().map(|l| l.pixels.capacity() * 4).sum()
+            }
             _ => 0,
         }
     }
-    pub fn apply(&mut self, layers: &mut Vec<Layer>) {
+    pub fn apply(&mut self, layers: &mut Vec<Layer>, width: &mut usize) {
         match self {
+            Self::Canvas {
+                layers: old,
+                width: w,
+            } => {
+                std::mem::swap(layers, old);
+                std::mem::swap(width, w);
+            }
             Self::Name(i, v) => std::mem::swap(&mut layers[*i].name, v),
             Self::Visibility(i, v) => std::mem::swap(&mut layers[*i].visible, v),
             Self::Opacity(i, v) => std::mem::swap(&mut layers[*i].opacity, v),
@@ -129,7 +142,7 @@ impl History {
         redo: bool,
         layers: &mut Vec<Layer>,
         active: &mut usize,
-        width: usize,
+        width: &mut usize,
         dirty: &mut Option<Region>,
     ) {
         self.finish();
@@ -145,14 +158,14 @@ impl History {
             for (index, value) in data {
                 let i = *index as usize;
                 std::mem::swap(value, &mut layers[*active].pixels[i]);
-                let p = [i % width, i / width];
+                let p = [i % *width, i / *width];
                 Region::include(dirty, p, p);
             }
         } else {
-            edit.change.apply(layers);
+            edit.change.apply(layers, width);
             *dirty = Some(Region {
                 min: [0, 0],
-                max: [width - 1, layers[0].pixels.len() / width - 1],
+                max: [*width - 1, layers[0].pixels.len() / *width - 1],
             });
         }
         std::mem::swap(&mut self.current, &mut edit.revision);

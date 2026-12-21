@@ -12,7 +12,30 @@ Install [stable Rust](https://rustup.rs/) and a native linker. On Ubuntu, instal
 cargo run --locked
 ```
 
-## Milestone 5 — Layers and projects
+## Milestone 6 — Selections and clipboard
+
+![Circular cutout pasted onto a separate layer](docs/selections.png)
+
+Choose the rectangular or elliptical selection tool in the first row. Drag to select, holding Shift for a square or circle. Drag inside the animated boundary to move pixels on the active layer. Click outside the selection to clear it, or drag outside to start a new selection. Alt-drag starts a replacement selection inside the current one. Escape cancels a drag or clears an idle selection.
+
+While a selection is active, drawing and fills stay inside it. Selections are temporary and do not appear in saved images or projects.
+
+| Action | Windows and Linux | macOS |
+|---|---|---|
+| Select all | Ctrl+A | Cmd+A |
+| Invert selection | Ctrl+Shift+I | Cmd+Shift+I |
+| Deselect | Ctrl+D | Cmd+D |
+| Cut | Ctrl+X | Cmd+X |
+| Copy | Ctrl+C | Cmd+C |
+| Paste | Ctrl+V | Cmd+V |
+| Clear selected pixels | Delete or Backspace | Delete or Backspace |
+
+- **Copy** sends the active layer's selected pixels to the system clipboard. Without a selection it copies the whole active layer. Pixels outside an elliptical selection are transparent. **Cut** clears the selected pixels only after copying succeeds.
+- **Paste** inserts a selected layer above the active layer. It starts at the selection's upper left, or centered if there is no selection. Larger clipboard images expand the canvas without scaling existing layers, subject to the canvas and layer limits.
+- **Image → Crop to selection** trims every layer, including hidden layers, to the rectangular bounds of the selection. To make a circular cutout, copy the ellipse and paste it onto a new layer instead.
+- Undo and redo clear the current selection. Each move, cut, paste, delete or crop is a single history action.
+
+## Layers and projects
 
 Open [docs/sunset.rens](docs/sunset.rens) with File → Open. Select **Sun**, adjust its opacity and click **Up** to bring it in front of the mountains. Undo restores the previous order.
 
@@ -70,7 +93,7 @@ On Linux the native chooser uses the XDG desktop portal or Zenity.
 - Use the magnifier to zoom in with a left click or out with a right click. Drag with the hand to pan. Fit adapts to window size. At 100% one image pixel covers one display pixel.
 - For pixel art, select View → 800% and a 1 px pencil.
 
-The selection and text buttons are previews. See the [roadmap](ROADMAP.md) and [architecture](ARCHITECTURE.md).
+The text button is a preview. See the [roadmap](ROADMAP.md) and [architecture](ARCHITECTURE.md).
 
 ## Checks
 
@@ -80,3 +103,5 @@ cargo build --locked
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
+
+The native clipboard test writes an image and is skipped by default. On Linux, run it on an isolated X11 display with `xvfb-run -a cargo test --locked native_clipboard_round_trip -- --ignored`.

@@ -14,6 +14,14 @@ pub(super) enum Command {
     Exit,
     Undo,
     Redo,
+    Cut,
+    CopyImage,
+    Paste,
+    Delete,
+    SelectAll,
+    Deselect,
+    Invert,
+    Crop,
 }
 use Command::*;
 
@@ -22,7 +30,7 @@ pub(super) enum Dialog {
     Rename(String),
     Flatten,
     Dimensions(u32, u32),
-    FirstImage(Document),
+    FirstImage(Box<Document>),
     Overwrite(PathBuf, bool, Option<Command>),
     Error(String),
 }
@@ -34,25 +42,39 @@ const FILE: [(Command, &str, Key, bool); 5] = [
     (SaveAs, "Save As…", Key::S, true),
     (Export, "Export copy…", Key::E, false),
 ];
-const EDIT: [(Command, &str, Key, bool); 2] =
-    [(Undo, "Undo", Key::Z, false), (Redo, "Redo", Key::Y, false)];
-
+const EDIT: [(Command, &str, Key, bool); 9] = [
+    (Undo, "Undo", Key::Z, false),
+    (Redo, "Redo", Key::Y, false),
+    (Cut, "Cut", Key::X, false),
+    (CopyImage, "Copy", Key::C, false),
+    (Paste, "Paste", Key::V, false),
+    (Delete, "Delete selection", Key::Delete, false),
+    (SelectAll, "Select all", Key::A, false),
+    (Deselect, "Deselect", Key::D, false),
+    (Invert, "Invert selection", Key::I, true),
+];
 fn shortcut(key: Key, shift: bool) -> KeyboardShortcut {
-    KeyboardShortcut::new(
+    let modifiers = if key == Key::Delete {
+        Modifiers::NONE
+    } else {
         Modifiers {
             shift,
             ..Modifiers::COMMAND
-        },
-        key,
-    )
+        }
+    };
+    KeyboardShortcut::new(modifiers, key)
 }
 
 impl Rensance {
     fn enabled(&self, cmd: Command) -> bool {
-        let history = &self.painting.document.history;
+        let doc = &self.painting.document;
+        let history = &doc.history;
+        let layer = &doc.layers[doc.active];
         match cmd {
             Undo => history.can_undo(),
             Redo => history.can_redo(),
+            Cut | Delete => doc.selection.is_some() && layer.visible && layer.opacity > 0,
+            Deselect | Invert | Crop => doc.selection.is_some(),
             _ => true,
         }
     }
@@ -60,6 +82,9 @@ impl Rensance {
     pub(super) fn command_menu(&mut self, ui: &mut Ui, file: bool) {
         let entries: &[_] = if file { &FILE } else { &EDIT };
         for &(cmd, title, key, shift) in entries {
+            if matches!(cmd, Cut | SelectAll) {
+                ui.separator();
+            }
             let button = egui::Button::new(title)
                 .shortcut_text(ui.ctx().format_shortcut(&shortcut(key, shift)));
             if ui.add_enabled(self.enabled(cmd), button).clicked() {
@@ -76,6 +101,16 @@ impl Rensance {
         }
     }
 
+    pub(super) fn crop_button(&mut self, ui: &mut Ui) {
+        if ui
+            .add_enabled(self.enabled(Crop), egui::Button::new("Crop to selection"))
+            .clicked()
+        {
+            self.request(Crop, ui.ctx());
+            ui.close();
+        }
+    }
+
     pub(super) fn shortcuts(&mut self, ctx: &Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
             if self.dialog.is_none() && !self.painting.document.history.modified() {
@@ -88,6 +123,37 @@ impl Rensance {
             return;
         }
         if self.dialog.is_some() || ctx.wants_keyboard_input() {
+            return;
+        }
+        // egui-winit translates Ctrl/Cmd+C and X into events, and swallows
+        // the V press for non-text clipboards. Its key release still arrives.
+        let native = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Cut => Some(Cut),
+                egui::Event::Copy => Some(CopyImage),
+                egui::Event::Key {
+                    key: Key::V,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } if modifiers.command => Some(Paste),
+                _ => None,
+            })
+        });
+        if let Some(cmd) = native {
+            if self.enabled(cmd) {
+                self.request(cmd, ctx);
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if !self.painting.cancel_drag() && !self.painting.is_drawing() {
+                self.painting.document.selection = None;
+            }
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Backspace)) && self.enabled(Delete) {
+            self.request(Delete, ctx);
             return;
         }
         // Consume the more specific shifted combinations first.
@@ -123,7 +189,62 @@ impl Rensance {
 
     fn execute(&mut self, cmd: Command, ctx: &Context) {
         match cmd {
-            Undo | Redo => self.painting.document.step(cmd == Redo),
+            Undo | Redo => {
+                let before = self.painting.dimensions();
+                self.painting.document.step(cmd == Redo);
+                if before != self.painting.dimensions() {
+                    self.zoom = Zoom::Fit;
+                }
+            }
+            SelectAll => {
+                self.painting.document.selection = Some(self.painting.document.all());
+                self.tool = super::Tool::Select;
+            }
+            Deselect => self.painting.document.selection = None,
+            Invert => {
+                let doc = &mut self.painting.document;
+                doc.selection = doc
+                    .selection
+                    .as_ref()
+                    .and_then(|s| s.invert(doc.width, doc.height));
+            }
+            Crop => {
+                self.painting.document.crop();
+                self.zoom = Zoom::Fit;
+            }
+            Delete => self.painting.document.clear_selection(),
+            Cut | CopyImage => {
+                match self
+                    .clipboard
+                    .write(self.painting.document.copy_selection())
+                {
+                    Ok(()) if cmd == Cut => self.painting.document.clear_selection(),
+                    Ok(()) => {}
+                    Err(err) => {
+                        self.dialog = Some(Dialog::Error(format!(
+                            "Could not copy the image. The layer is unchanged.\n{err}"
+                        )))
+                    }
+                }
+            }
+            Paste => {
+                let limit = ctx.input(|i| i.max_texture_side);
+                match self
+                    .clipboard
+                    .read(limit)
+                    .and_then(|patch| self.painting.document.paste(patch, limit))
+                {
+                    Ok(()) => {
+                        self.tool = super::Tool::Select;
+                        self.zoom = Zoom::Fit;
+                    }
+                    Err(err) => {
+                        self.dialog = Some(Dialog::Error(format!(
+                            "Could not paste the clipboard image.\n{err}"
+                        )))
+                    }
+                }
+            }
             New => self.dialog = Some(Dialog::Dimensions(self.new_size.0, self.new_size.1)),
             Open => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -135,7 +256,7 @@ impl Rensance {
                 {
                     match files::open(&path, ctx.input(|i| i.max_texture_side)) {
                         Ok(opened) if opened.multiple => {
-                            self.dialog = Some(Dialog::FirstImage(opened.document))
+                            self.dialog = Some(Dialog::FirstImage(Box::new(opened.document)))
                         }
                         Ok(opened) => self.replace(opened.document, Some(path)),
                         Err(err) => {
@@ -280,7 +401,7 @@ impl Rensance {
                 self.new_size = (w, h);
                 self.replace(Document::blank(w as usize, h as usize), None);
             }
-            (Accept, Dialog::FirstImage(doc)) => self.replace(doc, None),
+            (Accept, Dialog::FirstImage(doc)) => self.replace(*doc, None),
             (Accept, Dialog::Overwrite(path, export, after)) => {
                 self.write(path, export, after, ctx)
             }
@@ -349,7 +470,7 @@ impl Dialog {
                 "Replace"
             }
             Self::Error(err) => {
-                ui.heading("File error");
+                ui.heading("Rensance");
                 ui.label(err.as_str());
                 return if ui.button("OK").clicked() {
                     Cancel

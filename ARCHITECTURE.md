@@ -15,6 +15,13 @@
 - The brush blends feathered round stamps in straight RGBA. Spray uses random points inside a disk, with movement interpolation and timed repaint requests for stationary input.
 - Flood fill visits horizontal runs of four-connected pixels. A visited mask prevents loops when the replacement color falls within tolerance. The dropper samples the visible composite, excluding the checkerboard.
 
+## Selections
+
+- `document/selection.rs` stores a mask as half-open horizontal runs relative to a tight bounding box. The shape tools supply rectangle and ellipse geometry. Inversion takes the complement of each row. Paint operations test the mask, and flood fill treats its boundary as a barrier.
+- `painting/marquee.rs` draws animated edges and composites a move preview from the original pixels. Release commits an overlap-safe move. Escape restores the original display.
+- `app/clipboard.rs` keeps an arboard clipboard owner alive on Linux. Clipboard images use straight RGBA. Cut clears pixels after a successful write. Pasting onto a larger canvas uses a new transparent layer. Crop and paste with expansion swap complete layer stacks and dimensions as a single undoable change.
+- The selection mask is transient. Replacing a document or stepping through history clears it. Clipboard contents and masks are excluded from project files.
+
 ## Layers and projects
 
 - `document/layers.rs` composites visible layers bottom to top with straight-alpha source-over and integer opacity percentages. Merge down and flatten create new RGBA layers. Export uses the visible composite and preserves the editable stack.

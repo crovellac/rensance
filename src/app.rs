@@ -1,3 +1,4 @@
+mod clipboard;
 mod commands;
 mod layers;
 use crate::{
@@ -18,6 +19,7 @@ pub struct Rensance {
     zoom_anchor: Option<egui::Vec2>,
     painting: Painting,
     panel: layers::Panel,
+    clipboard: clipboard::Images,
     pencil_size: u32,
     eraser_size: u32,
     brush_size: u32,
@@ -75,8 +77,6 @@ impl Rensance {
             ui.menu_button("File", |ui| self.command_menu(ui, true));
             ui.menu_button("Edit", |ui| {
                 self.command_menu(ui, false);
-                ui.separator();
-                pending(ui, &["Cut", "Copy", "Paste"]);
             });
             ui.menu_button("View", |ui| {
                 ui.selectable_value(&mut self.zoom, Zoom::Fit, "Fit to window");
@@ -93,7 +93,8 @@ impl Rensance {
                 ui.toggle_value(&mut self.panel.hidden, "Hide layers panel");
             });
             ui.menu_button("Image", |ui| {
-                pending(ui, &["Resize image…", "Canvas size…", "Crop to selection"])
+                pending(ui, &["Resize image…", "Canvas size…"]);
+                self.crop_button(ui);
             });
             ui.menu_button("Layers", |ui| self.layer_menu(ui));
             ui.menu_button("Help", |ui| {
@@ -125,6 +126,7 @@ impl Rensance {
                         ui.visuals().strong_text_color(),
                     );
                     if response.clicked() {
+                        self.painting.finish();
                         self.tool = *tool;
                     }
                     response.on_hover_text(*label);
@@ -239,6 +241,18 @@ impl Rensance {
                 Tool::Dropper => {
                     ui.label("Left-click for foreground, right-click for background.");
                 }
+                Tool::Select | Tool::OvalSelect => {
+                    if let Some(s) = self.painting.visible_selection() {
+                        ui.label(format!("{} × {} px", s.width, s.height));
+                        ui.label("Drag to move · Alt to replace · Esc to clear");
+                    } else {
+                        ui.label(if self.tool == Tool::OvalSelect {
+                            "Drag to select · Shift for a circle"
+                        } else {
+                            "Drag to select · Shift for a square"
+                        });
+                    }
+                }
                 Tool::Hand => {
                     ui.label("Drag to pan a zoomed canvas.");
                 }
@@ -288,6 +302,7 @@ impl Rensance {
         let size = self.zoom.display_size(dimensions, available, ppp);
         let scale = size.x / dimensions.x;
         let hand = self.tool == Tool::Hand;
+        let selecting = matches!(self.tool, Tool::Select | Tool::OvalSelect);
         let layer = &self.painting.document.layers[self.painting.document.active];
         let brush = if self.tool == Tool::Dropper || (layer.visible && layer.opacity > 0) {
             self.brush()
@@ -325,7 +340,18 @@ impl Rensance {
                         Tool::Hand if response.dragged() => CursorIcon::Grabbing,
                         Tool::Hand => CursorIcon::Grab,
                         Tool::Zoom => CursorIcon::ZoomIn,
-                        _ if brush.is_some() => CursorIcon::Crosshair,
+                        _ if selecting
+                            && pixel.is_some_and(|(x, y)| {
+                                self.painting
+                                    .document
+                                    .selection
+                                    .as_ref()
+                                    .is_some_and(|s| s.contains(x as usize, y as usize))
+                            }) =>
+                        {
+                            CursorIcon::Move
+                        }
+                        _ if selecting || brush.is_some() => CursorIcon::Crosshair,
                         _ => CursorIcon::Default,
                     });
                 }
@@ -349,7 +375,12 @@ impl Rensance {
                         ui.ctx().request_repaint();
                     }
                 }
-                if let Some((button, [r, g, b, _])) = self.painting.input(&response, paper, brush) {
+                if selecting {
+                    self.painting
+                        .selection_input(&response, paper, self.tool == Tool::OvalSelect);
+                } else if let Some((button, [r, g, b, _])) =
+                    self.painting.input(&response, paper, brush)
+                {
                     let color = Color32::from_rgb(r, g, b);
                     if button == egui::PointerButton::Primary {
                         self.foreground = color;
@@ -370,6 +401,7 @@ impl Rensance {
                     Stroke::new(1_f32, Color32::from_gray(72)),
                     StrokeKind::Outside,
                 );
+                self.painting.marquee(ui, paper);
                 pixel
             })
             .inner;
@@ -540,6 +572,84 @@ mod tests {
                     app.viewport(ui);
                 });
         })
+    }
+
+    #[test]
+    fn outside_click_deselects_but_outside_drag_replaces() {
+        use crate::document::selection::Selection;
+        for tool in [Tool::Select, Tool::OvalSelect] {
+            let ctx = Context::default();
+            let mut app = Rensance::new(&ctx);
+            app.painting = Painting::new(crate::document::Document::blank(80, 60));
+            app.tool = tool;
+            app.zoom = Zoom::Percent(800);
+            let mask = Selection::shape((1, 1), (11, 11), tool == Tool::OvalSelect);
+            // The oval's bounding-box corner is outside its actual mask.
+            let start = if tool == Tool::OvalSelect {
+                pos2(12., 12.)
+            } else {
+                pos2(124., 12.)
+            };
+            let left = PointerButton::Primary;
+            frame(&mut app, &ctx, vec![]);
+            let press = || vec![Event::PointerMoved(start), button(start, left, true)];
+            app.painting.document.selection = Some(mask.clone());
+            frame(&mut app, &ctx, press());
+            frame(&mut app, &ctx, vec![button(start, left, false)]);
+            assert!(app.painting.visible_selection().is_none());
+
+            app.painting.document.selection = Some(mask);
+            frame(&mut app, &ctx, press());
+            let end = start + vec2(32., 24.);
+            frame(
+                &mut app,
+                &ctx,
+                vec![Event::PointerMoved(end), button(end, left, false)],
+            );
+            let replacement = app.painting.visible_selection().unwrap();
+            assert_eq!((replacement.width, replacement.height), (5, 4));
+            assert!(!app.painting.document.history.modified());
+        }
+    }
+
+    #[test]
+    fn selecting_and_canceling_a_move_does_not_change_pixels_or_history() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.painting = Painting::new(crate::document::Document::blank(80, 60));
+        app.tool = Tool::OvalSelect;
+        app.zoom = Zoom::Percent(800);
+        frame(&mut app, &ctx, vec![]);
+        let left = PointerButton::Primary;
+        let start = pos2(12., 12.);
+        let end = pos2(92., 52.);
+        frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerMoved(start), button(start, left, true)],
+        );
+        let mut release = button(end, left, false);
+        if let Event::PointerButton { modifiers, .. } = &mut release {
+            modifiers.shift = true;
+        }
+        frame(&mut app, &ctx, vec![Event::PointerMoved(end), release]);
+        let mask = app.painting.visible_selection().unwrap();
+        assert_eq!((mask.x, mask.y, mask.width, mask.height), (1, 1, 11, 11));
+        assert!(!mask.contains(1, 1));
+        let mid = pos2(52., 52.);
+        let dest = pos2(180., 52.);
+        frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerMoved(mid), button(mid, left, true)],
+        );
+        frame(&mut app, &ctx, vec![Event::PointerMoved(dest)]);
+        assert_eq!(app.painting.visible_selection().unwrap().x, 17);
+        assert_eq!(app.painting.document.sample((6, 6)), [255; 4]);
+        assert!(app.painting.cancel_drag());
+        frame(&mut app, &ctx, vec![button(dest, left, false)]);
+        assert_eq!(app.painting.visible_selection().unwrap().x, 1);
+        assert!(!app.painting.document.history.can_undo());
     }
 
     #[test]

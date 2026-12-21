@@ -100,7 +100,10 @@ impl Figure {
 }
 
 impl Document {
-    fn put(&mut self, x: usize, y: usize, color: Pixel) {
+    pub(super) fn put(&mut self, x: usize, y: usize, color: Pixel) {
+        if !self.selected(x, y) {
+            return;
+        }
         let index = y * self.width + x;
         let pixel = &mut self.layers[self.active].pixels[index];
         if *pixel != color {
@@ -142,7 +145,7 @@ impl Document {
         while let Some((x, y)) = stack.pop() {
             let matches = |x: usize| {
                 let i = y * self.width + x;
-                !visited[i] && close(self.pixels()[i])
+                !visited[i] && self.selected(x, y) && close(self.pixels()[i])
             };
             if !matches(x) {
                 continue;
@@ -166,7 +169,7 @@ impl Document {
                 let mut run = false;
                 for col in left..right {
                     let i = row * self.width + col;
-                    let inside = !visited[i] && close(self.pixels()[i]);
+                    let inside = !visited[i] && self.selected(col, row) && close(self.pixels()[i]);
                     if inside && !run {
                         stack.push((col, row));
                     }

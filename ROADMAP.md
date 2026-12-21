@@ -7,7 +7,7 @@ Rensance is a desktop editor for quick annotations, captions and pixel art. Keep
 3. **Files and history (complete)** — new, open, save, export, undo, redo and unsaved changes prompts. Support PNG, JPEG, single-image TIFF and static GIF. Warn before discarding frames or pages. Animated GIF editing is out of scope.
 4. **Drawing tools (complete)** — lines, outlined and filled shapes, brush, spray, flood fill and eyedropper. Verified a red ellipse on a JPEG and a lossless PNG export.
 5. **Layers (complete)** — add, remove, reorder, rename, hide, duplicate, merge and adjust opacity. Save editable projects as versioned .rens archives.
-6. **Selections** — rectangular and elliptical masks, move, cut, copy, paste, crop and invert.
+6. **Selections (complete)** — rectangular and elliptical masks, move, cut, copy, paste, crop and invert.
 7. **Captions** — extend the canvas with a white margin without scaling the picture. Preview system-font text and rasterize on commit.
 8. **Release** — resize, rotate, flip, shortcuts, preferences, recovery, performance checks and desktop packaging.
 

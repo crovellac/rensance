@@ -36,7 +36,7 @@ pub fn capacity(width: usize, height: usize) -> usize {
 }
 
 /// Straight-alpha source over. The checkerboard is only a display aid.
-fn over(dst: Pixel, src: Pixel, opacity: u8) -> Pixel {
+pub(crate) fn over(dst: Pixel, src: Pixel, opacity: u8) -> Pixel {
     let a = (src[3] as u32 * opacity as u32 + 50) / 100;
     if a == 0 {
         return dst;
@@ -109,9 +109,10 @@ impl Document {
             Flatten => self.needs_project(),
         }
     }
-    fn change(&mut self, mut change: Change, next: usize) {
+    pub(super) fn change(&mut self, mut change: Change, next: usize) {
         self.history.finish();
-        change.apply(&mut self.layers);
+        change.apply(&mut self.layers, &mut self.width);
+        self.height = self.layers[0].pixels.len() / self.width;
         self.history.commit(change, self.active, next);
         self.active = next;
         self.dirty = Some(Region {
