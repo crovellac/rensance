@@ -30,6 +30,7 @@ pub(super) enum Dialog {
     Rename(String),
     Flatten,
     Dimensions(u32, u32),
+    Extend(crate::document::margins::Margins),
     FirstImage(Box<Document>),
     Overwrite(PathBuf, bool, Option<Command>),
     Error(String),
@@ -113,12 +114,32 @@ impl Rensance {
 
     pub(super) fn shortcuts(&mut self, ctx: &Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
-            if self.dialog.is_none() && !self.painting.document.history.modified() {
+            if self.dialog.is_none()
+                && !self.text.active()
+                && !self.painting.document.history.modified()
+            {
                 return;
             }
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if self.dialog.is_none() {
                 self.request(Exit, ctx);
+            }
+            return;
+        }
+        if self.dialog.is_none() && self.text.active() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.finish_text(false);
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_shortcut(&shortcut(Key::Enter, false))) {
+                self.finish_text(true);
+                return;
+            }
+            for (cmd, _, key, shift) in FILE.into_iter().rev() {
+                if ctx.input_mut(|i| i.consume_shortcut(&shortcut(key, shift))) {
+                    self.request(cmd, ctx);
+                    return;
+                }
             }
             return;
         }
@@ -172,6 +193,7 @@ impl Rensance {
     }
 
     fn request(&mut self, cmd: Command, ctx: &Context) {
+        self.finish_text(true);
         self.painting.finish();
         if matches!(cmd, New | Open | Exit) && self.painting.document.history.modified() {
             self.dialog = Some(Dialog::Changes(cmd));
@@ -385,8 +407,8 @@ impl Rensance {
             return;
         };
         let limit = ctx.input(|i| i.max_texture_side);
-        let modal =
-            egui::Modal::new("document dialog".into()).show(ctx, |ui| dialog.show(ui, limit));
+        let modal = egui::Modal::new("document dialog".into())
+            .show(ctx, |ui| dialog.show(ui, limit, &self.painting.document));
         use Choice::*;
         match (modal.inner, dialog) {
             (Pending, d) if !modal.should_close() => self.dialog = Some(d),
@@ -397,6 +419,14 @@ impl Rensance {
                 .action(crate::document::layers::Action::Flatten),
             (Accept, Dialog::Changes(cmd)) => self.choose_save(Save, Some(cmd), ctx),
             (Discard, Dialog::Changes(cmd)) => self.execute(cmd, ctx),
+            (Accept, Dialog::Extend(m)) => {
+                if let Err(err) = self.painting.document.extend_canvas(m, limit) {
+                    self.dialog = Some(Dialog::Error(err.to_string()));
+                } else {
+                    self.zoom = Zoom::Fit;
+                    self.zoom_anchor = None;
+                }
+            }
             (Accept, Dialog::Dimensions(w, h)) => {
                 self.new_size = (w, h);
                 self.replace(Document::blank(w as usize, h as usize), None);
@@ -419,7 +449,7 @@ enum Choice {
 }
 
 impl Dialog {
-    fn show(&mut self, ui: &mut Ui, limit: usize) -> Choice {
+    fn show(&mut self, ui: &mut Ui, limit: usize, doc: &Document) -> Choice {
         use Choice::*;
         ui.set_max_width(400.);
         let mut enabled = true;
@@ -444,6 +474,33 @@ impl Dialog {
                 ui.heading("Save changes before continuing?");
                 ui.label("Discarding will lose your unsaved edits.");
                 "Save"
+            }
+            Self::Extend(m) => {
+                ui.heading("Extend canvas");
+                ui.label("Add white space without scaling the image.");
+                egui::Grid::new("margins").show(ui, |ui| {
+                    for (name, value) in [
+                        ("Top", &mut m.top),
+                        ("Bottom", &mut m.bottom),
+                        ("Left", &mut m.left),
+                        ("Right", &mut m.right),
+                    ] {
+                        ui.label(name);
+                        ui.add(egui::DragValue::new(value).range(0..=8192).suffix(" px"));
+                        ui.end_row();
+                    }
+                });
+                match doc.expanded_size(*m, limit) {
+                    Ok((w, h)) => {
+                        enabled = *m != Default::default();
+                        ui.label(format!("{} × {} to {w} × {h} px", doc.width, doc.height));
+                    }
+                    Err(err) => {
+                        enabled = false;
+                        ui.label(err.to_string());
+                    }
+                }
+                "Extend"
             }
             Self::Dimensions(w, h) => {
                 ui.heading("New image");

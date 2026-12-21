@@ -12,6 +12,17 @@ Install [stable Rust](https://rustup.rs/) and a native linker. On Ubuntu, instal
 cargo run --locked
 ```
 
+## Milestone 7 — Captions
+
+![Positioning a caption in a new white margin](docs/captions.png)
+
+1. Choose **Image → Extend canvas** and set the white margins in pixels. The default adds 100 px above the picture. Extend keeps every layer at its original scale and clears the selection.
+2. Choose a visible layer or add a new one. Select **Text** (the A button), click the canvas and type. Press Enter for another line.
+3. Pick a font family, size in pixels, bold or italic where available, and a foreground color. Installed fonts load in the background. Left, Center and Right align shorter lines within the width of the longest line. Click or drag to reposition the top left of the caption.
+4. Choose **Apply** or press **Ctrl+Enter** (**Cmd+Enter** on macOS). **Escape** cancels the preview. Finish the caption before changing layers.
+
+Text uses the active selection and clips at the image edges. Each caption accepts up to 4,096 characters. Applying turns the text into pixels, including in a saved project. Switching tools or invoking a file or edit command also applies the draft. Undo removes the caption in one step. A second undo removes the margin if that was the preceding edit.
+
 ## Milestone 6 — Selections and clipboard
 
 ![Circular cutout pasted onto a separate layer](docs/selections.png)
@@ -93,7 +104,7 @@ On Linux the native chooser uses the XDG desktop portal or Zenity.
 - Use the magnifier to zoom in with a left click or out with a right click. Drag with the hand to pan. Fit adapts to window size. At 100% one image pixel covers one display pixel.
 - For pixel art, select View → 800% and a 1 px pencil.
 
-The text button is a preview. See the [roadmap](ROADMAP.md) and [architecture](ARCHITECTURE.md).
+See the [roadmap](ROADMAP.md) and [architecture](ARCHITECTURE.md).
 
 ## Checks
 

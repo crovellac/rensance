@@ -2,6 +2,7 @@
 
 mod app;
 mod canvas;
+mod caption;
 mod document;
 mod files;
 mod history;

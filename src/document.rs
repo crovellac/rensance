@@ -1,5 +1,6 @@
 //! CPU raster storage. Coordinates are document pixels, independent of the UI.
 pub mod layers;
+pub mod margins;
 pub mod selection;
 pub mod tools;
 pub use layers::Layer;
@@ -46,6 +47,16 @@ impl Default for Document {
 }
 
 impl Document {
+    pub fn apply_caption(&mut self, caption: &crate::caption::Caption) {
+        caption.each(|x, y, src| {
+            self.put(
+                x,
+                y,
+                layers::over(self.pixels()[y * self.width + x], src, 100),
+            );
+        });
+        self.history.finish();
+    }
     pub fn blank(width: usize, height: usize) -> Self {
         Self::from_pixels(width, height, vec![[255; 4]; width * height])
     }

@@ -1,6 +1,7 @@
 mod clipboard;
 mod commands;
 mod layers;
+mod text;
 use crate::{
     canvas::{self, Zoom},
     document::tools::Shape,
@@ -18,6 +19,7 @@ pub struct Rensance {
     zoom: Zoom,
     zoom_anchor: Option<egui::Vec2>,
     painting: Painting,
+    text: text::Editor,
     panel: layers::Panel,
     clipboard: clipboard::Images,
     pencil_size: u32,
@@ -93,10 +95,23 @@ impl Rensance {
                 ui.toggle_value(&mut self.panel.hidden, "Hide layers panel");
             });
             ui.menu_button("Image", |ui| {
-                pending(ui, &["Resize image…", "Canvas size…"]);
+                pending(ui, &["Resize image…"]);
+                if ui.button("Extend canvas…").clicked() {
+                    self.finish_text(true);
+                    self.painting.finish();
+                    self.dialog = Some(commands::Dialog::Extend(
+                        crate::document::margins::Margins {
+                            top: 100,
+                            ..Default::default()
+                        },
+                    ));
+                    ui.close();
+                }
                 self.crop_button(ui);
             });
-            ui.menu_button("Layers", |ui| self.layer_menu(ui));
+            ui.add_enabled_ui(!self.text.active(), |ui| {
+                ui.menu_button("Layers", |ui| self.layer_menu(ui));
+            });
             ui.menu_button("Help", |ui| {
                 if ui.button("About Rensance").clicked() {
                     self.about = true;
@@ -125,7 +140,8 @@ impl Rensance {
                         *tool,
                         ui.visuals().strong_text_color(),
                     );
-                    if response.clicked() {
+                    if response.clicked() && !selected {
+                        self.finish_text(true);
                         self.painting.finish();
                         self.tool = *tool;
                     }
@@ -183,6 +199,9 @@ impl Rensance {
     }
 
     fn settings(&mut self, ui: &mut Ui) {
+        if self.tool == Tool::Text {
+            return self.text_settings(ui);
+        }
         ui.horizontal(|ui| {
             let label = TOOLS.iter().find(|(t, _)| *t == self.tool).unwrap().1;
             ui.strong(label);
@@ -259,9 +278,7 @@ impl Rensance {
                 Tool::Zoom => {
                     ui.label("Left-click to zoom in, right-click to zoom out.");
                 }
-                _ => {
-                    ui.label("Preview only");
-                }
+                Tool::Text => unreachable!(),
             }
         });
     }
@@ -340,6 +357,7 @@ impl Rensance {
                         Tool::Hand if response.dragged() => CursorIcon::Grabbing,
                         Tool::Hand => CursorIcon::Grab,
                         Tool::Zoom => CursorIcon::ZoomIn,
+                        Tool::Text => CursorIcon::Text,
                         _ if selecting
                             && pixel.is_some_and(|(x, y)| {
                                 self.painting
@@ -375,7 +393,9 @@ impl Rensance {
                         ui.ctx().request_repaint();
                     }
                 }
-                if selecting {
+                if self.tool == Tool::Text {
+                    self.text_input(&response, pixel);
+                } else if selecting {
                     self.painting
                         .selection_input(&response, paper, self.tool == Tool::OvalSelect);
                 } else if let Some((button, [r, g, b, _])) =
@@ -394,7 +414,8 @@ impl Rensance {
                     0.,
                     Color32::from_black_alpha(75),
                 );
-                self.painting.render(ui, paper);
+                self.painting.render(ui, paper, self.text.preview.as_ref());
+                self.text_marker(ui, paper);
                 ui.painter().rect_stroke(
                     paper,
                     0.,
@@ -431,7 +452,12 @@ impl eframe::App for Rensance {
                 .exact_width(208.)
                 .resizable(false)
                 .frame(Frame::side_top_panel(&ctx.style()).inner_margin(6))
-                .show(ctx, |ui| self.layer_panel(ui));
+                .show(ctx, |ui| {
+                    if self.text.active() {
+                        ui.disable();
+                    }
+                    self.layer_panel(ui)
+                });
         }
         let workspace = if ctx.style().visuals.dark_mode {
             Color32::from_gray(47)

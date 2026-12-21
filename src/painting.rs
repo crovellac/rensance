@@ -265,7 +265,7 @@ impl Painting {
         );
         painter.add(mesh);
     }
-    pub fn render(&mut self, ui: &Ui, paper: Rect) {
+    pub fn render(&mut self, ui: &Ui, paper: Rect, caption: Option<&crate::caption::Caption>) {
         let options = TextureOptions {
             minification: egui::TextureFilter::Linear,
             ..TextureOptions::NEAREST
@@ -312,6 +312,9 @@ impl Painting {
             }
             if let Some(drag) = &self.drag {
                 drag.preview(doc, &region, &mut bytes);
+            }
+            if let Some(caption) = caption {
+                caption.preview(doc, &region, &mut bytes);
             }
             let image = ColorImage::from_rgba_unmultiplied(region.size(), &bytes);
             if let Some(texture) = &mut self.texture {

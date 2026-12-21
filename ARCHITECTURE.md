@@ -34,6 +34,12 @@
 - `files.rs` checks dimensions and frame counts, applies image orientation and decodes to RGBA8. Encoding uses a temporary file in the destination directory, flushed and synced before replacement.
 - `history.rs` records the original value of each changed pixel once per stroke. Undo and redo swap those values with the document pixels. A new stroke clears redo. Unique revision IDs track the saved state across branches. Layer edits store reversible property changes, position swaps or replaced ranges. Pixel edits retain their target layer index. The undo queue targets 128 MiB of pixel and layer data and at most 1000 actions. The newest action stays undoable even if it alone exceeds that budget. Redo, in-progress edits and bookkeeping require additional memory.
 
+## Captions
+
+- `document/margins.rs` copies each row into a larger buffer and records one reversible canvas change. New pixels are white on the lowest fully opaque visible layer and transparent elsewhere. If no such layer exists, a new bottom layer supplies only the white margins.
+- `app/text.rs` owns the draft, font controls and placement. A worker discovers installed fonts on first use. The bundled Ubuntu face is available during discovery. The editor keeps layer controls disabled until the draft ends.
+- `caption.rs` shapes multiline text with cosmic-text and rasterizes a clipped coverage mask with Swash at document resolution. Geometry or text changes rebuild the mask. Color changes reuse it. Preview recomposites the active layer with the mask into the display buffer. Applying writes the same coverage through the selection-aware pixel history path. Projects and exports only need raster pixels.
+
 ## Future work
 
 A tablet adapter can translate pressure into a diameter for each stroke segment before rasterization. Keep device APIs out of the document.
