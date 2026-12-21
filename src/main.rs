@@ -2,7 +2,9 @@
 
 mod app;
 mod canvas;
+mod document;
 mod icons;
+mod painting;
 
 use eframe::egui;
 

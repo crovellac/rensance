@@ -1,7 +1,10 @@
 use eframe::egui::{Pos2, Rect, Vec2, vec2};
 
 /// Document pixels are independent of window size and desktop scaling.
-pub const SIZE: Vec2 = vec2(1280.0, 720.0);
+pub const SIZE: Vec2 = vec2(
+    crate::document::WIDTH as f32,
+    crate::document::HEIGHT as f32,
+);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Zoom {

@@ -1,12 +1,17 @@
 use crate::{
     canvas::{self, SIZE, Zoom},
     icons::{self, TOOLS, Tool},
+    painting::{Brush, Painting},
 };
 use eframe::egui::{self, Color32, Context, Frame, Rect, Sense, Stroke, StrokeKind, Ui, vec2};
 
 #[derive(Default)]
 pub struct Rensance {
     zoom: Zoom,
+    zoom_anchor: Option<egui::Vec2>,
+    painting: Painting,
+    pencil_size: u32,
+    eraser_size: u32,
     tool: Tool,
     foreground: Color32,
     background: Color32,
@@ -36,6 +41,8 @@ impl Rensance {
         }
         Self {
             foreground: Color32::BLACK,
+            pencil_size: 1,
+            eraser_size: 12,
             background: Color32::WHITE,
             ..Default::default()
         }
@@ -156,34 +163,130 @@ impl Rensance {
         );
     }
 
-    fn viewport(&self, ui: &mut Ui) -> (Option<(u32, u32)>, f32) {
+    fn settings(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let label = TOOLS.iter().find(|(t, _)| *t == self.tool).unwrap().1;
+            ui.strong(label);
+            ui.separator();
+            match self.tool {
+                Tool::Pencil | Tool::Eraser => {
+                    let size = if self.tool == Tool::Pencil {
+                        &mut self.pencil_size
+                    } else {
+                        &mut self.eraser_size
+                    };
+                    ui.label("Size");
+                    ui.add(egui::Slider::new(size, 1..=64).suffix(" px"));
+                    for n in [1, 3, 5, 10, 20] {
+                        if ui.selectable_label(*size == n, n.to_string()).clicked() {
+                            *size = n;
+                        }
+                    }
+                }
+                Tool::Hand => {
+                    ui.label("Drag to pan a zoomed canvas.");
+                }
+                Tool::Zoom => {
+                    ui.label("Left-click to zoom in, right-click to zoom out.");
+                }
+                _ => {
+                    ui.label("Preview only");
+                }
+            }
+        });
+    }
+
+    fn viewport(&mut self, ui: &mut Ui) -> (Option<(u32, u32)>, f32) {
+        use egui::{CursorIcon, emath::GuiRounding, scroll_area::ScrollSource};
         let available = ui.available_size();
-        let size = self
-            .zoom
-            .display_size(available, ui.ctx().pixels_per_point());
+        let ppp = ui.ctx().pixels_per_point();
+        let size = self.zoom.display_size(available, ppp);
         let scale = size.x / SIZE.x;
-        let pixel = egui::ScrollArea::both()
-            .auto_shrink([false, false])
+        let hand = self.tool == Tool::Hand;
+        let brush = match self.tool {
+            Tool::Pencil => Some(Brush {
+                primary: self.foreground.to_array(),
+                secondary: self.background.to_array(),
+                diameter: self.pencil_size,
+            }),
+            Tool::Eraser => Some(Brush {
+                primary: [0; 4],
+                secondary: [0; 4],
+                diameter: self.eraser_size,
+            }),
+            _ => None,
+        };
+        let mut scroll = egui::ScrollArea::both()
+            .scroll_source(ScrollSource {
+                drag: false,
+                ..Default::default()
+            })
+            .animated(false)
+            .auto_shrink([false, false]);
+        if let Some(anchor) = self.zoom_anchor.take() {
+            scroll = scroll.scroll_offset(
+                (anchor * size - available * 0.5)
+                    .clamp(egui::Vec2::ZERO, (size - available).max(egui::Vec2::ZERO)),
+            );
+        }
+        let pixel = scroll
             .show(ui, |ui| {
-                let (area, _) =
-                    ui.allocate_exact_size(size.max(ui.available_size()), Sense::hover());
-                let paper = Rect::from_center_size(area.center(), size);
+                let (area, response) =
+                    ui.allocate_exact_size(size.max(ui.available_size()), Sense::click_and_drag());
+                if hand && response.dragged() {
+                    ui.scroll_with_delta(response.drag_delta());
+                    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                }
+                let origin = (area.center() - size * 0.5).round_to_pixels(ppp);
+                let paper = Rect::from_min_size(origin, size);
+                let pixel = response
+                    .hover_pos()
+                    .and_then(|pos| canvas::pixel_at(paper, pos));
+                if pixel.is_some() {
+                    ui.ctx().set_cursor_icon(match self.tool {
+                        Tool::Hand if response.dragged() => CursorIcon::Grabbing,
+                        Tool::Hand => CursorIcon::Grab,
+                        Tool::Zoom => CursorIcon::ZoomIn,
+                        Tool::Pencil | Tool::Eraser => CursorIcon::Crosshair,
+                        _ => CursorIcon::Default,
+                    });
+                }
+                if self.tool == Tool::Zoom
+                    && let Some((x, y)) = pixel
+                    && (response.clicked() || response.secondary_clicked())
+                {
+                    let current = scale * ppp * 100.;
+                    let levels = [50, 100, 200, 400, 800];
+                    let next = if response.clicked() {
+                        levels
+                            .into_iter()
+                            .find(|&z| z as f32 > current + 0.01)
+                            .unwrap_or(800)
+                    } else {
+                        levels
+                            .into_iter()
+                            .rev()
+                            .find(|&z| (z as f32) < current - 0.01)
+                            .unwrap_or(50)
+                    };
+                    self.zoom = Zoom::Percent(next);
+                    self.zoom_anchor = Some(vec2(x as f32 + 0.5, y as f32 + 0.5) / SIZE);
+                    ui.ctx().request_repaint();
+                }
+                self.painting.input(&response, paper, brush);
                 ui.painter().rect_filled(
                     paper.translate(vec2(2., 2.)),
                     0.,
                     Color32::from_black_alpha(75),
                 );
-                ui.painter().rect_filled(paper, 0., Color32::WHITE);
+                self.painting.render(ui, paper);
                 ui.painter().rect_stroke(
                     paper,
                     0.,
                     Stroke::new(1_f32, Color32::from_gray(72)),
                     StrokeKind::Outside,
                 );
-                ui.rect_contains_pointer(paper)
-                    .then(|| ui.ctx().pointer_hover_pos())
-                    .flatten()
-                    .and_then(|p| canvas::pixel_at(paper, p))
+                pixel
             })
             .inner;
         (pixel, scale * ui.ctx().pixels_per_point())
@@ -193,6 +296,7 @@ impl Rensance {
 impl eframe::App for Rensance {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menus(ui));
+        egui::TopBottomPanel::top("settings").show(ctx, |ui| self.settings(ui));
         if !self.hide_colors {
             egui::TopBottomPanel::bottom("colors")
                 .frame(Frame::side_top_panel(&ctx.style()).inner_margin(6))
@@ -225,8 +329,9 @@ impl eframe::App for Rensance {
                     .inner;
                 ui.horizontal(|ui| {
                     ui.add_space(6.);
-                    let label = TOOLS.iter().find(|(t, _)| *t == self.tool).unwrap().1;
-                    ui.label(format!("{label} · Preview only"));
+                    ui.label(self.painting.document.layer_name());
+                    ui.separator();
+                    ui.label("Saving unavailable");
                     if let Some((x, y)) = pixel {
                         ui.separator();
                         ui.label(format!("{x}, {y}"));
@@ -247,9 +352,9 @@ impl eframe::App for Rensance {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.heading(concat!("Rensance ", env!("CARGO_PKG_VERSION")));
-                ui.label("Desktop preview for quick edits and pixel art.");
-                ui.label("Try the toolbox, colors and zoom.");
-                ui.label("Drawing and file editing are still in development.");
+                ui.label("Quick edits and pixel art.");
+                ui.label("Use the pencil, eraser, magnifier and hand.");
+                ui.label("Work is lost on exit. Saving is still in development.");
             });
     }
 }
@@ -283,3 +388,148 @@ const PALETTE: [u32; 28] = [
     0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xffff80, 0x00ff80, 0x80ffff, 0x8080ff, 0xff0080,
     0xff8040,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, pos2};
+
+    fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn frame(app: &mut Rensance, ctx: &Context, events: Vec<Event>) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500., 400.))),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(Frame::NONE)
+                .show(ctx, |ui| {
+                    app.viewport(ui);
+                });
+        })
+    }
+
+    #[test]
+    fn magnify_and_pan_without_painting() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.tool = Tool::Zoom;
+        frame(&mut app, &ctx, vec![]);
+        let center = pos2(250., 200.);
+        let left = PointerButton::Primary;
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(center),
+                button(center, left, true),
+                button(center, left, false),
+            ],
+        );
+        assert!(app.zoom == Zoom::Percent(50));
+        app.tool = Tool::Hand;
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![button(center, left, true)]);
+        let end = pos2(200., 200.);
+        frame(&mut app, &ctx, vec![Event::PointerMoved(end)]);
+        frame(&mut app, &ctx, vec![button(end, left, false)]);
+        app.tool = Tool::Pencil;
+        frame(&mut app, &ctx, vec![]);
+        let out = frame(
+            &mut app,
+            &ctx,
+            vec![button(end, left, true), button(end, left, false)],
+        );
+        let min = out
+            .textures_delta
+            .set
+            .iter()
+            .find_map(|(_, d)| d.pos)
+            .unwrap();
+        // The point under the hand should have followed the drag.
+        assert!(min[0].abs_diff(640) < 5, "{min:?}");
+    }
+
+    #[test]
+    fn paint_at_eight_times_zoom() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.zoom = Zoom::Percent(800);
+        app.background = Color32::RED;
+        frame(&mut app, &ctx, vec![]);
+        let start = pos2(12., 12.);
+        let end = pos2(92., 92.);
+        let result = frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(start),
+                button(start, PointerButton::Primary, true),
+            ],
+        );
+        assert!(
+            result
+                .textures_delta
+                .set
+                .iter()
+                .any(|(_, d)| d.pos == Some([1, 1]))
+        );
+        let result = frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(end),
+                button(end, PointerButton::Primary, false),
+            ],
+        );
+        let (_, delta) = result
+            .textures_delta
+            .set
+            .iter()
+            .find(|(_, d)| d.pos == Some([1, 1]))
+            .unwrap();
+        let egui::ImageData::Color(image) = &delta.image;
+        assert_eq!(image.size, [11, 11]);
+        for y in 0..11 {
+            for x in 0..11 {
+                assert_eq!(
+                    image[(x, y)],
+                    if x == y {
+                        Color32::BLACK
+                    } else {
+                        Color32::WHITE
+                    }
+                );
+            }
+        }
+        for (tool, button_id, color) in [
+            (Tool::Pencil, PointerButton::Secondary, Color32::RED),
+            (Tool::Eraser, PointerButton::Primary, Color32::WHITE),
+        ] {
+            app.tool = tool;
+            app.eraser_size = 1;
+            let result = frame(
+                &mut app,
+                &ctx,
+                vec![button(end, button_id, true), button(end, button_id, false)],
+            );
+            let (_, delta) = result
+                .textures_delta
+                .set
+                .iter()
+                .find(|(_, d)| d.pos == Some([11, 11]))
+                .unwrap();
+            let egui::ImageData::Color(image) = &delta.image;
+            assert_eq!(image.pixels, [color]);
+        }
+    }
+}
