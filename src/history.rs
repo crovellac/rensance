@@ -77,6 +77,12 @@ pub struct History {
 }
 
 impl History {
+    pub fn revision(&self) -> u64 {
+        self.current
+    }
+    pub fn mark_recovered(&mut self) {
+        self.saved = u64::MAX;
+    }
     pub fn record(&mut self, layer: usize, index: usize, before: Pixel) {
         self.layer = layer;
         let word = index / 64;

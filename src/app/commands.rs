@@ -1,4 +1,5 @@
 use super::{Painting, Rensance, Zoom};
+use crate::document::transform::Transform;
 use crate::project::is_project;
 use crate::{document::Document, files};
 use eframe::egui::{self, Context, Key, KeyboardShortcut, Modifiers, Ui, ViewportCommand};
@@ -22,11 +23,22 @@ pub(super) enum Command {
     Deselect,
     Invert,
     Crop,
+    ResizeImage,
+    Apply(Transform),
 }
 use Command::*;
 
 pub(super) enum Dialog {
     Changes(Command),
+    Recover,
+    Keys,
+    Preferences(crate::session::Preferences),
+    Resize {
+        width: u32,
+        height: u32,
+        locked: bool,
+        smooth: bool,
+    },
     Rename(String),
     Flatten,
     Dimensions(u32, u32),
@@ -102,6 +114,30 @@ impl Rensance {
         }
     }
 
+    pub(super) fn image_menu(&mut self, ui: &mut Ui) {
+        let resize = egui::Button::new("Resize image…")
+            .shortcut_text(ui.ctx().format_shortcut(&shortcut(Key::R, false)));
+        if ui.add(resize).clicked() {
+            self.request(ResizeImage, ui.ctx());
+            ui.close();
+        }
+        ui.menu_button("Rotate and flip", |ui| {
+            use Transform::*;
+            for (op, label) in [
+                (Clockwise, "Rotate 90° clockwise"),
+                (Counterclockwise, "Rotate 90° counterclockwise"),
+                (HalfTurn, "Rotate 180°"),
+                (Horizontal, "Flip horizontally"),
+                (Vertical, "Flip vertically"),
+            ] {
+                if ui.button(label).clicked() {
+                    self.request(Apply(op), ui.ctx());
+                    ui.close();
+                }
+            }
+        });
+    }
+
     pub(super) fn crop_button(&mut self, ui: &mut Ui) {
         if ui
             .add_enabled(self.enabled(Crop), egui::Button::new("Crop to selection"))
@@ -118,12 +154,17 @@ impl Rensance {
                 && !self.text.active()
                 && !self.painting.document.history.modified()
             {
+                self.clear_recovery();
                 return;
             }
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if self.dialog.is_none() {
                 self.request(Exit, ctx);
             }
+            return;
+        }
+        if self.dialog.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            self.dialog = Some(Dialog::Keys);
             return;
         }
         if self.dialog.is_none() && self.text.active() {
@@ -145,6 +186,28 @@ impl Rensance {
         }
         if self.dialog.is_some() || ctx.wants_keyboard_input() {
             return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&shortcut(Key::R, false))) {
+            self.request(ResizeImage, ctx);
+            return;
+        }
+        if ctx.input(|i| i.modifiers.is_none()) {
+            for (tool, _) in super::TOOLS {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, tool.key())) {
+                    self.painting.finish();
+                    self.tool = tool;
+                    return;
+                }
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num0)) {
+                self.zoom = Zoom::Fit;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Num1)) {
+                self.zoom = Zoom::Percent(100);
+            }
+            if ctx.input(|i| i.key_pressed(Key::X)) {
+                std::mem::swap(&mut self.foreground, &mut self.background);
+            }
         }
         // egui-winit translates Ctrl/Cmd+C and X into events, and swallows
         // the V press for non-text clipboards. Its key release still arrives.
@@ -203,6 +266,7 @@ impl Rensance {
     }
 
     fn replace(&mut self, doc: Document, path: Option<PathBuf>) {
+        self.clear_recovery();
         self.painting = Painting::new(doc);
         self.path = path;
         self.zoom = Zoom::Fit;
@@ -211,6 +275,27 @@ impl Rensance {
 
     fn execute(&mut self, cmd: Command, ctx: &Context) {
         match cmd {
+            ResizeImage => {
+                let doc = &self.painting.document;
+                self.dialog = Some(Dialog::Resize {
+                    width: doc.width as u32,
+                    height: doc.height as u32,
+                    locked: true,
+                    smooth: self.preferences.smooth,
+                });
+            }
+            Apply(op) => {
+                if let Err(e) = self
+                    .painting
+                    .document
+                    .transform(op, ctx.input(|i| i.max_texture_side))
+                {
+                    self.dialog = Some(Dialog::Error(e.to_string()));
+                } else {
+                    self.zoom = Zoom::Fit;
+                    self.zoom_anchor = None;
+                }
+            }
             Undo | Redo => {
                 let before = self.painting.dimensions();
                 self.painting.document.step(cmd == Redo);
@@ -292,6 +377,7 @@ impl Rensance {
             }
             Save | SaveAs | Export => self.choose_save(cmd, None, ctx),
             Exit => {
+                self.clear_recovery();
                 self.closing = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -357,6 +443,17 @@ impl Rensance {
     }
 
     fn write(&mut self, path: PathBuf, export: bool, after: Option<Command>, ctx: &Context) {
+        if self
+            .data_dir
+            .as_ref()
+            .is_some_and(|dir| crate::session::reserved(dir, &path))
+        {
+            self.dialog = Some(Dialog::Error(
+                "This filename is reserved for recovery copies. Choose another name or folder."
+                    .into(),
+            ));
+            return;
+        }
         if !export && self.painting.document.needs_project() && !is_project(&path) {
             self.dialog = Some(Dialog::Error(
                 "Save as .rens to keep your layers. Use Export copy for a flat image.".into(),
@@ -387,6 +484,7 @@ impl Rensance {
                 if !export {
                     self.path = Some(path);
                     self.painting.document.history.mark_saved();
+                    self.clear_recovery();
                 }
                 if let Some(cmd) = after {
                     self.execute(cmd, ctx);
@@ -412,6 +510,19 @@ impl Rensance {
         use Choice::*;
         match (modal.inner, dialog) {
             (Pending, d) if !modal.should_close() => self.dialog = Some(d),
+            (Accept, Dialog::Recover) => self.recover(limit),
+            (Discard, Dialog::Recover) => self.clear_recovery(),
+            (_, Dialog::Recover) => self.defer_recovery(),
+            (Accept, Dialog::Preferences(p)) => self.save_preferences(ctx, p),
+            (
+                Accept,
+                Dialog::Resize {
+                    width,
+                    height,
+                    smooth,
+                    ..
+                },
+            ) => self.execute(Apply(Transform::Resize(width, height, smooth)), ctx),
             (Accept, Dialog::Rename(name)) => self.painting.document.rename(&name),
             (Accept, Dialog::Flatten) => self
                 .painting
@@ -454,6 +565,97 @@ impl Dialog {
         ui.set_max_width(400.);
         let mut enabled = true;
         let action = match self {
+            Self::Keys => {
+                ui.heading("Keyboard shortcuts");
+                egui::Grid::new("tool keys")
+                    .striped(true)
+                    .spacing([14., 4.])
+                    .show(ui, |ui| {
+                        for pair in super::TOOLS.as_chunks::<2>().0 {
+                            for (tool, label) in pair {
+                                ui.strong(tool.key().name());
+                                ui.label(*label);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                ui.separator();
+                ui.label("X   Swap colors      0   Fit to window      1   100%");
+                ui.label(format!(
+                    "{}   Resize image",
+                    ui.ctx().format_shortcut(&shortcut(Key::R, false))
+                ));
+                ui.label(format!(
+                    "{}   Apply text",
+                    ui.ctx().format_shortcut(&shortcut(Key::Enter, false))
+                ));
+                ui.label("Esc   Cancel preview or clear selection");
+                ui.small("See File and Edit for document shortcuts.");
+                return if ui.button("Close").clicked() {
+                    Cancel
+                } else {
+                    Pending
+                };
+            }
+            Self::Recover => {
+                ui.heading("Restore unsaved work?");
+                ui.label("An earlier session left a layered recovery copy. Restore opens it as an untitled image. Cancel keeps it for later.");
+                "Restore"
+            }
+            Self::Preferences(p) => {
+                super::desktop::preferences(ui, p);
+                "Apply"
+            }
+            Self::Resize {
+                width,
+                height,
+                locked,
+                smooth,
+            } => {
+                ui.heading("Resize image");
+                ui.label(format!("Current size   {} × {} px", doc.width, doc.height));
+                let scale =
+                    |n: u32, a: usize, b: usize| ((n as usize * a + b / 2) / b).max(1) as u32;
+                ui.horizontal(|ui| {
+                    ui.label("Width");
+                    if ui
+                        .add(
+                            egui::DragValue::new(width)
+                                .range(1..=8192)
+                                .clamp_existing_to_range(false)
+                                .suffix(" px"),
+                        )
+                        .changed()
+                        && *locked
+                    {
+                        *height = scale(*width, doc.height, doc.width);
+                    }
+                    ui.label("Height");
+                    if ui
+                        .add(
+                            egui::DragValue::new(height)
+                                .range(1..=8192)
+                                .clamp_existing_to_range(false)
+                                .suffix(" px"),
+                        )
+                        .changed()
+                        && *locked
+                    {
+                        *width = scale(*height, doc.width, doc.height);
+                    }
+                });
+                if ui.checkbox(locked, "Keep aspect ratio").changed() && *locked {
+                    *height = scale(*width, doc.height, doc.width);
+                }
+                super::desktop::sampling(ui, smooth);
+                ui.small("Resizes all layers and clears the selection.");
+                enabled = (*width as usize, *height as usize) != (doc.width, doc.height);
+                if let Err(e) = doc.check_size(*width, *height, limit) {
+                    enabled = false;
+                    ui.label(e.to_string());
+                }
+                "Resize"
+            }
             Self::Rename(name) => {
                 ui.heading("Rename layer");
                 let r = ui.add(egui::TextEdit::singleline(name).char_limit(128));
@@ -539,7 +741,9 @@ impl Dialog {
         ui.horizontal(|ui| {
             if ui.add_enabled(enabled, egui::Button::new(action)).clicked() {
                 Accept
-            } else if matches!(self, Self::Changes(_)) && ui.button("Discard").clicked() {
+            } else if matches!(self, Self::Changes(_) | Self::Recover)
+                && ui.button("Discard").clicked()
+            {
                 Discard
             } else if ui.button("Cancel").clicked() {
                 Cancel
@@ -636,5 +840,77 @@ mod tests {
             files::open(&original, 8192).unwrap().document.pixels()[0],
             [0, 0, 0, 255]
         );
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    use crate::document::tools::{Figure, Shape};
+    use crate::icons::Tool;
+
+    #[test]
+    fn keys_respect_dialogs_and_command_modifiers() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        let press = |app: &mut Rensance, key, modifiers| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    modifiers,
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| app.shortcuts(ctx),
+            );
+        };
+        press(&mut app, Key::R, Modifiers::COMMAND);
+        assert!(matches!(app.dialog, Some(Dialog::Resize { .. })));
+        press(&mut app, Key::B, Modifiers::NONE);
+        assert_eq!(app.tool, Tool::Pencil);
+        app.dialog = None;
+        press(&mut app, Key::B, Modifiers::NONE);
+        assert_eq!(app.tool, Tool::Brush);
+        press(&mut app, Key::X, Modifiers::NONE);
+        assert_eq!(app.foreground, egui::Color32::WHITE);
+    }
+
+    #[test]
+    fn annotate_jpeg_and_export_lossless_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("photo.jpg");
+        let dst = dir.path().join("marked.png");
+        files::save(
+            &src,
+            &Document::from_pixels(80, 60, vec![[40, 120, 200, 255]; 4800]),
+        )
+        .unwrap();
+        let original = std::fs::read(&src).unwrap();
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.replace(files::open(&src, 8192).unwrap().document, Some(src.clone()));
+        let doc = &mut app.painting.document;
+        let center = doc.sample((30, 30));
+        let red = [255, 0, 0, 255];
+        doc.figure(Figure {
+            kind: Shape::Ellipse,
+            start: (10, 10),
+            end: (50, 50),
+            width: 3,
+            filled: false,
+            color: red,
+        });
+        doc.history.finish();
+        app.write(dst.clone(), true, None, &ctx);
+        let copy = files::open(&dst, 8192).unwrap().document;
+        assert_eq!(copy.sample((30, 10)), red);
+        assert_eq!(copy.sample((30, 30)), center);
+        assert_eq!(std::fs::read(&src).unwrap(), original);
+        assert_eq!(app.path, Some(src));
     }
 }

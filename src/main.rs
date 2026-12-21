@@ -9,6 +9,7 @@ mod history;
 mod icons;
 mod painting;
 mod project;
+mod session;
 
 use eframe::egui;
 
@@ -22,6 +23,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Untitled - Rensance",
         options,
-        Box::new(|cc| Ok(Box::new(app::Rensance::new(&cc.egui_ctx)))),
+        Box::new(|cc| Ok(Box::new(app::Rensance::desktop(&cc.egui_ctx)))),
     )
 }

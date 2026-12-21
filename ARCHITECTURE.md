@@ -40,6 +40,17 @@
 - `app/text.rs` owns the draft, font controls and placement. A worker discovers installed fonts on first use. The bundled Ubuntu face is available during discovery. The editor keeps layer controls disabled until the draft ends.
 - `caption.rs` shapes multiline text with cosmic-text and rasterizes a clipped coverage mask with Swash at document resolution. Geometry or text changes rebuild the mask. Color changes reuse it. Preview recomposites the active layer with the mask into the display buffer. Applying writes the same coverage through the selection-aware pixel history path. Projects and exports only need raster pixels.
 
+## Image transforms
+
+`document/transform.rs` checks texture dimensions and aggregate layer storage before allocating any output. Index mappings implement quarter turns, flips and nearest-neighbor scaling. Smooth resize samples four neighbors in premultiplied alpha and returns straight RGBA. Each operation swaps the entire stack with one reversible canvas history entry.
+
+## Desktop state and recovery
+
+- `app/desktop.rs` loads user settings only for native startup. Tests can construct the editor without touching the user's data directory. Theme, sampling and recovery interval persist in an atomically replaced JSON file.
+- `session.rs` uses numbered recovery slots and OS file locks to separate concurrent processes. An unlocked snapshot triggers the restore prompt. Restored documents start with a fresh history marked unsaved and no source path.
+- When committed revisions change, the editor periodically copies the stack without history and passes that copy to a background writer. This can temporarily require one extra stack of pixel memory. Only one write runs per window. It uses the regular atomic project save path. Cleanup waits for any in-flight write before removing a snapshot so a stale write cannot replace a later document.
+- `scripts/package.py` bundles the release executable, documentation, sample and license. The package workflow builds on each host OS and retains the artifacts for inspection.
+
 ## Future work
 
 A tablet adapter can translate pressure into a diameter for each stroke segment before rasterization. Keep device APIs out of the document.

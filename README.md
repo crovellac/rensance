@@ -12,6 +12,38 @@ Install [stable Rust](https://rustup.rs/) and a native linker. On Ubuntu, instal
 cargo run --locked
 ```
 
+## Milestone 8 — Image edits and recovery
+
+Choose **Image → Resize image** (Ctrl+R or Cmd+R). Enter a width or height in pixels. Keep aspect ratio is on by default. Choose Nearest for crisp pixel art or Smooth for bilinear photo resizing. **Image → Rotate and flip** turns the picture in 90° steps or mirrors it horizontally or vertically. Each operation affects all layers, including hidden ones, clears the selection and takes one undo step.
+
+Press **F1** for a shortcut guide. Single keys work when you are outside text fields and dialogs.
+
+| Keys | Tools in order |
+|---|---|
+| M, U | Rectangular and elliptical selections |
+| P, B, S, E | Pencil, brush, spray and eraser |
+| F, I, X | Fill, pick color and swap colors |
+| L, R, O, T | Line, rectangle, ellipse and text |
+| H, Z, 0, 1 | Pan, magnifier, fit and 100% |
+
+**Edit → Preferences** remembers the theme, default resize method and recovery interval. The defaults are the system theme, nearest-neighbor resizing and one minute between recovery copies. You can also choose 15 seconds, five minutes or Off.
+
+After an interruption, choose **Restore** to open the last completed snapshot as an unsaved, untitled document. Save it under the name you want. **Cancel** keeps the snapshot for a later launch. **Discard** deletes it. Recovery includes layers and their settings. Recent changes since the last snapshot, pending text, selections and undo history can be lost. Save important edits yourself.
+
+Rensance stores preferences and recovery projects locally in the following directories. Saving the document, discarding it or disabling recovery clears its recovery copy. Exporting a flat copy keeps recovery active.
+
+| Platform | Folder |
+|---|---|
+| Linux | `$XDG_STATE_HOME/Rensance` or `~/.local/state/Rensance` |
+| Windows | `%LOCALAPPDATA%\Rensance` |
+| macOS | `~/Library/Application Support/Rensance` |
+
+## Desktop packages
+
+With Python 3.11 or later and stable Rust installed, run `python3 scripts/package.py` (on Windows, `py -3 scripts/package.py`). The script builds the host platform's release executable and writes an archive and SHA-256 checksum under `target/packages`. Extract the archive before launching. On Linux run `./rensance`, on Windows open `rensance.exe`, and on macOS open `Rensance.app`. Linux still needs compatible system libraries and graphics support. The Windows executable is unsigned. The macOS app uses an ad hoc signature and has not been notarized.
+
+The **Desktop packages** GitHub Actions workflow builds the three native archives on manual dispatch and version tags starting with `v`. It stores build artifacts in the run. It does not publish a release.
+
 ## Milestone 7 — Captions
 
 ![Positioning a caption in a new white margin](docs/captions.png)
@@ -116,3 +148,5 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The native clipboard test writes an image and is skipped by default. On Linux, run it on an isolated X11 display with `xvfb-run -a cargo test --locked native_clipboard_round_trip -- --ignored`.
+
+Run `cargo test --release --locked desktop_timings -- --ignored --nocapture` to time a 1920 × 1080 fill, two-layer composite, rotation and smooth resize. Compare results on the same machine with similar background load. The timings cover CPU work and exclude drawing the window.

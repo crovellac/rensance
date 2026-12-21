@@ -1,5 +1,6 @@
 mod clipboard;
 mod commands;
+mod desktop;
 mod layers;
 mod text;
 use crate::{
@@ -15,6 +16,10 @@ pub struct Rensance {
     path: Option<std::path::PathBuf>,
     dialog: Option<commands::Dialog>,
     closing: bool,
+    data_dir: Option<std::path::PathBuf>,
+    preferences: crate::session::Preferences,
+    recovery: Option<crate::session::Recovery>,
+    warning: Option<String>,
     new_size: (u32, u32),
     zoom: Zoom,
     zoom_anchor: Option<egui::Vec2>,
@@ -79,6 +84,11 @@ impl Rensance {
             ui.menu_button("File", |ui| self.command_menu(ui, true));
             ui.menu_button("Edit", |ui| {
                 self.command_menu(ui, false);
+                ui.separator();
+                if ui.button("Preferences…").clicked() {
+                    self.dialog = Some(commands::Dialog::Preferences(self.preferences));
+                    ui.close();
+                }
             });
             ui.menu_button("View", |ui| {
                 ui.selectable_value(&mut self.zoom, Zoom::Fit, "Fit to window");
@@ -95,7 +105,7 @@ impl Rensance {
                 ui.toggle_value(&mut self.panel.hidden, "Hide layers panel");
             });
             ui.menu_button("Image", |ui| {
-                pending(ui, &["Resize image…"]);
+                self.image_menu(ui);
                 if ui.button("Extend canvas…").clicked() {
                     self.finish_text(true);
                     self.painting.finish();
@@ -113,6 +123,13 @@ impl Rensance {
                 ui.menu_button("Layers", |ui| self.layer_menu(ui));
             });
             ui.menu_button("Help", |ui| {
+                if ui
+                    .add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1"))
+                    .clicked()
+                {
+                    self.dialog = Some(commands::Dialog::Keys);
+                    ui.close();
+                }
                 if ui.button("About Rensance").clicked() {
                     self.about = true;
                     ui.close();
@@ -145,7 +162,7 @@ impl Rensance {
                         self.painting.finish();
                         self.tool = *tool;
                     }
-                    response.on_hover_text(*label);
+                    response.on_hover_text(format!("{} ({})", label, tool.key().name()));
                     if i % 2 == 1 {
                         ui.end_row();
                     }
@@ -524,6 +541,7 @@ impl eframe::App for Rensance {
                 ui.label("Rensance projects, PNG, JPEG, static GIF and TIFF");
             });
         self.show_dialog(ctx);
+        self.maintain_recovery(ctx);
         let name = self
             .path
             .as_deref()
@@ -538,13 +556,6 @@ impl eframe::App for Rensance {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{mark}{name} - Rensance"
         )));
-    }
-}
-
-fn pending(ui: &mut Ui, labels: &[&str]) {
-    for label in labels {
-        ui.add_enabled(false, egui::Button::new(*label))
-            .on_disabled_hover_text("Coming in a later milestone");
     }
 }
 

@@ -3,6 +3,7 @@ pub mod layers;
 pub mod margins;
 pub mod selection;
 pub mod tools;
+pub mod transform;
 pub use layers::Layer;
 pub const WIDTH: usize = 1280;
 pub const HEIGHT: usize = 720;

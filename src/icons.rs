@@ -147,3 +147,25 @@ pub fn draw(painter: &Painter, center: Pos2, tool: Tool, ink: Color32) {
         }
     }
 }
+
+impl Tool {
+    pub fn key(self) -> eframe::egui::Key {
+        use eframe::egui::Key;
+        match self {
+            Select => Key::M,
+            OvalSelect => Key::U,
+            Eraser => Key::E,
+            Fill => Key::F,
+            Dropper => Key::I,
+            Zoom => Key::Z,
+            Pencil => Key::P,
+            Brush => Key::B,
+            Spray => Key::S,
+            Text => Key::T,
+            Line => Key::L,
+            Rectangle => Key::R,
+            Ellipse => Key::O,
+            Hand => Key::H,
+        }
+    }
+}

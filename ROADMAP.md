@@ -9,6 +9,6 @@ Rensance is a desktop editor for quick annotations, captions and pixel art. Keep
 5. **Layers (complete)** — add, remove, reorder, rename, hide, duplicate, merge and adjust opacity. Save editable projects as versioned .rens archives.
 6. **Selections (complete)** — rectangular and elliptical masks, move, cut, copy, paste, crop and invert.
 7. **Captions (complete)** — extend the canvas with a white margin without scaling the picture. Preview system-font text and rasterize on commit.
-8. **Release** — resize, rotate, flip, shortcuts, preferences, recovery, performance checks and desktop packaging.
+8. **Release (implemented)** — resize, rotate, flip, shortcuts, preferences, recovery, performance checks and desktop packaging.
 
-Exercise both quick edits before release. Open a photo, circle a detail in red and export. Then add a caption above a picture without changing the original pixels.
+Automated regression checks cover opening a JPEG, circling a detail in red and exporting a PNG, plus adding a caption above a picture without changing the original pixels. Before distributing a public release, test each packaged build on its target desktop.
