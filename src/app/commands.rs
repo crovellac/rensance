@@ -42,6 +42,7 @@ pub(super) enum Dialog {
     Rename(String),
     Flatten,
     Dimensions(u32, u32),
+    Canvas(usize, usize),
     Extend(crate::document::margins::Margins),
     FirstImage(Box<Document>),
     Overwrite(PathBuf, bool, Option<Command>),
@@ -121,6 +122,11 @@ impl Rensance {
             self.request(ResizeImage, ui.ctx());
             ui.close();
         }
+        if ui.button("Canvas size…").clicked() {
+            let doc = &self.painting.document;
+            self.dialog = Some(Dialog::Canvas(doc.width, doc.height));
+            ui.close();
+        }
         ui.menu_button("Rotate and flip", |ui| {
             use Transform::*;
             for (op, label) in [
@@ -160,6 +166,12 @@ impl Rensance {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if self.dialog.is_none() {
                 self.request(Exit, ctx);
+            }
+            return;
+        }
+        if self.canvas_drag.is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.canvas_drag = None;
             }
             return;
         }
@@ -530,6 +542,7 @@ impl Rensance {
                 .action(crate::document::layers::Action::Flatten),
             (Accept, Dialog::Changes(cmd)) => self.choose_save(Save, Some(cmd), ctx),
             (Discard, Dialog::Changes(cmd)) => self.execute(cmd, ctx),
+            (Accept, Dialog::Canvas(w, h)) => self.resize_canvas(w, h, ctx),
             (Accept, Dialog::Extend(m)) => {
                 if let Err(err) = self.painting.document.extend_canvas(m, limit) {
                     self.dialog = Some(Dialog::Error(err.to_string()));
@@ -676,6 +689,24 @@ impl Dialog {
                 ui.heading("Save changes before continuing?");
                 ui.label("Discarding will lose your unsaved edits.");
                 "Save"
+            }
+            Self::Canvas(w, h) => {
+                ui.heading("Canvas size");
+                ui.label("Keep the top left fixed. Add white space or crop the right and bottom edges without scaling.");
+                ui.horizontal(|ui| {
+                    ui.label("Width");
+                    ui.add(egui::DragValue::new(w).range(1..=8192).suffix(" px"));
+                    ui.label("Height");
+                    ui.add(egui::DragValue::new(h).range(1..=8192).suffix(" px"));
+                });
+                enabled = (*w, *h) != (doc.width, doc.height);
+                if let Err(e) = doc.check_canvas(*w, *h, limit) {
+                    enabled = false;
+                    ui.label(e.to_string());
+                } else if *w < doc.width || *h < doc.height {
+                    ui.label("This will crop pixels on all layers. You can undo it.");
+                }
+                "Apply"
             }
             Self::Extend(m) => {
                 ui.heading("Extend canvas");

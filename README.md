@@ -12,6 +12,12 @@ Install [stable Rust](https://rustup.rs/) and a native linker. On Ubuntu, instal
 cargo run --locked
 ```
 
+## Canvas size
+
+Choose **Image → Canvas size** to type the final width and height in pixels. You can also drag the blue square just outside the bottom-right corner. Watch the size readout and release to apply, or press Escape during a drag to cancel. These controls keep the upper-left corner fixed, add white space when growing and crop the right and bottom edges when shrinking. Undo restores all layers.
+
+Use **Image → Extend canvas** to add space on other sides, or **Image → Resize image** to scale the artwork.
+
 ## Milestone 8 — Image edits and recovery
 
 Choose **Image → Resize image** (Ctrl+R or Cmd+R). Enter a width or height in pixels. Keep aspect ratio is on by default. Choose Nearest for crisp pixel art or Smooth for bilinear photo resizing. **Image → Rotate and flip** turns the picture in 90° steps or mirrors it horizontally or vertically. Each operation affects all layers, including hidden ones, clears the selection and takes one undo step.
@@ -20,7 +26,7 @@ Press **F1** for a shortcut guide. Single keys work when you are outside text fi
 
 | Keys | Tools in order |
 |---|---|
-| M, U | Rectangular and elliptical selections |
+| M, U | Rectangle and ellipse/lasso selections |
 | P, B, S, E | Pencil, brush, spray and eraser |
 | F, I, X | Fill, pick color and swap colors |
 | L, R, O, T | Line, rectangle, ellipse and text |
@@ -59,7 +65,9 @@ Text uses the active selection and clips at the image edges. Each caption accept
 
 ![Circular cutout pasted onto a separate layer](docs/selections.png)
 
-Choose the rectangular or elliptical selection tool in the first row. Drag to select, holding Shift for a square or circle. Drag inside the animated boundary to move pixels on the active layer. Click outside the selection to clear it, or drag outside to start a new selection. Alt-drag starts a replacement selection inside the current one. Escape cancels a drag or clears an idle selection.
+Choose either selection tool in the first row. Hold Shift while dragging a rectangle or ellipse for a square or circle. For a freehand cutout, choose the ellipse button (U), then **Lasso** in the toolbar. Trace the outline and release to close it.
+
+Drag inside the animated boundary to move pixels on the active layer. You can move the same cutout repeatedly. Each move restores the pixels underneath the previous placement, and Copy or Cut uses the original cutout. Each completed move is undoable. Click outside or press Escape while idle to place the cutout and clear the selection. Drawing into it or changing layers also places it. Escape during a drag cancels just that drag. Drag outside to start a new selection, or Alt-drag to start one inside the current selection.
 
 While a selection is active, drawing and fills stay inside it. Selections are temporary and do not appear in saved images or projects.
 

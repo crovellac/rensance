@@ -101,6 +101,7 @@ impl Figure {
 
 impl Document {
     pub(super) fn put(&mut self, x: usize, y: usize, color: Pixel) {
+        self.place_selection();
         if !self.selected(x, y) {
             return;
         }

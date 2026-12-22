@@ -14,6 +14,14 @@ pub struct Selection {
     pub width: usize,
     pub height: usize,
     rows: Arc<Vec<Vec<Range<usize>>>>,
+    lifted: Option<Arc<Lifted>>,
+}
+
+// Keep the original cutout separate from the pixels under its latest placement.
+#[derive(Debug)]
+struct Lifted {
+    ink: Arc<Vec<Pixel>>,
+    under: Vec<Pixel>,
 }
 
 pub struct Patch {
@@ -51,7 +59,73 @@ impl Selection {
             width,
             height,
             rows: Arc::new(rows),
+            lifted: None,
         }
+    }
+
+    pub fn lasso(points: &[Point]) -> Option<Self> {
+        let x = points.iter().map(|p| p.0).min()? as usize;
+        let y = points.iter().map(|p| p.1).min()? as usize;
+        let width = points.iter().map(|p| p.0).max()? as usize + 1 - x;
+        let height = points.iter().map(|p| p.1).max()? as usize + 1 - y;
+        let mut crossings = vec![Vec::new(); height];
+        let mut rows = vec![Vec::new(); height];
+        // Include boundary pixels and close the last segment back to the first.
+        for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            super::walk_line(a, b, |col, row| {
+                let col = col as usize - x;
+                rows[row as usize - y].push(col..col + 1);
+            });
+            let (lo, hi) = if a.1 < b.1 { (a, b) } else { (b, a) };
+            for row in lo.1..hi.1 {
+                let t = (row - lo.1) as f64 / (hi.1 - lo.1) as f64;
+                let col = lo.0 as f64 + t * (hi.0 as f64 - lo.0 as f64);
+                crossings[row as usize - y].push(col.round() as usize - x);
+            }
+        }
+        for (row, mut cuts) in rows.iter_mut().zip(crossings) {
+            cuts.sort_unstable();
+            for pair in cuts.as_chunks::<2>().0 {
+                row.push(pair[0]..pair[1] + 1);
+            }
+            row.sort_unstable_by_key(|r| r.start);
+            let mut merged: Vec<Range<usize>> = Vec::new();
+            for run in row.drain(..) {
+                if let Some(prev) = merged.last_mut()
+                    && run.start <= prev.end
+                {
+                    prev.end = prev.end.max(run.end);
+                } else {
+                    merged.push(run);
+                }
+            }
+            *row = merged;
+        }
+        Some(Self {
+            x,
+            y,
+            width,
+            height,
+            rows: Arc::new(rows),
+            lifted: None,
+        })
+    }
+
+    fn index(&self, x: usize, y: usize) -> usize {
+        (y - self.y) * self.width + x - self.x
+    }
+
+    pub fn ink(&self, doc: &Document, x: usize, y: usize) -> Pixel {
+        match &self.lifted {
+            Some(lift) => lift.ink[self.index(x, y)],
+            None => doc.pixels()[y * doc.width + x],
+        }
+    }
+
+    pub fn under(&self, x: usize, y: usize) -> Pixel {
+        self.lifted
+            .as_ref()
+            .map_or([0; 4], |lift| lift.under[self.index(x, y)])
     }
 
     pub fn contains(&self, x: usize, y: usize) -> bool {
@@ -104,6 +178,7 @@ impl Selection {
             width: right - left,
             height,
             rows: Arc::new(rows),
+            lifted: None,
         })
     }
 
@@ -154,6 +229,12 @@ impl Selection {
 }
 
 impl Document {
+    pub fn place_selection(&mut self) {
+        if let Some(mask) = &mut self.selection {
+            mask.lifted = None;
+        }
+    }
+
     pub fn selected(&self, x: usize, y: usize) -> bool {
         self.selection.as_ref().is_none_or(|s| s.contains(x, y))
     }
@@ -168,6 +249,13 @@ impl Document {
 
     pub fn copy_selection(&self) -> Patch {
         let mask = self.selection.clone().unwrap_or_else(|| self.all());
+        if let Some(lift) = mask.lifted {
+            return Patch {
+                width: mask.width,
+                height: mask.height,
+                pixels: (*lift.ink).clone(),
+            };
+        }
         let mut pixels = vec![[0; 4]; mask.width * mask.height];
         for (y, r) in mask.runs() {
             let src = y * self.width + r.start;
@@ -182,45 +270,42 @@ impl Document {
     }
 
     pub fn clear_selection(&mut self) {
-        if let Some(mask) = self.selection.clone() {
-            for (y, r) in mask.runs() {
-                for x in r {
-                    self.put(x, y, [0; 4]);
-                }
-            }
+        if let Some(mut mask) = self.selection.take() {
+            self.uncover(&mask);
+            mask.lifted = None;
+            self.selection = Some(mask);
             self.history.finish();
         }
     }
 
-    pub fn move_selection(&mut self, dest: Selection) {
-        let Some(source) = self.selection.take() else {
+    fn uncover(&mut self, mask: &Selection) {
+        for (y, r) in mask.runs() {
+            for x in r {
+                self.put(x, y, mask.under(x, y));
+            }
+        }
+    }
+
+    pub fn move_selection(&mut self, mut dest: Selection) {
+        let Some(mask) = self.selection.as_ref() else {
             return;
         };
-        // Read from a snapshot before clearing overlapping source pixels.
-        let patch = source
-            .runs()
-            .flat_map(|(y, r)| {
-                self.pixels()[y * self.width + r.start..y * self.width + r.end]
-                    .iter()
-                    .copied()
-            })
-            .collect::<Vec<_>>();
-        for (y, r) in source.runs() {
-            for x in r {
-                self.put(x, y, [0; 4]);
-            }
-        }
-        let mut pixels = patch.into_iter();
+        let ink = match &mask.lifted {
+            Some(lift) => lift.ink.clone(),
+            None => Arc::new(self.copy_selection().pixels),
+        };
+        // Restore first, so overlapping moves also capture the correct background.
+        let source = self.selection.take().unwrap();
+        self.uncover(&source);
+        let mut under = vec![[0; 4]; dest.width * dest.height];
         for (y, r) in dest.runs() {
             for x in r {
-                let color = layers::over(
-                    self.pixels()[y * self.width + x],
-                    pixels.next().unwrap(),
-                    100,
-                );
-                self.put(x, y, color);
+                let i = dest.index(x, y);
+                under[i] = self.pixels()[y * self.width + x];
+                self.put(x, y, layers::over(under[i], ink[i], 100));
             }
         }
+        dest.lifted = Some(Arc::new(Lifted { ink, under }));
         self.selection = Some(dest);
         self.history.finish();
     }
@@ -413,5 +498,61 @@ mod tests {
         assert_eq!((doc.width, doc.height, doc.layers.len()), (2, 2, 1));
         doc.step(true);
         assert_eq!(doc.sample((3, 0)), BLUE);
+    }
+
+    #[test]
+    fn repeated_overlap_preserves_cutout_and_restores_each_background() {
+        let half = [255, 0, 0, 128];
+        let blank = [0; 4];
+        let original = vec![RED, blank, half, BLUE, BLUE, BLUE, RED, RED, BLUE];
+        let mut doc = Document::from_pixels(9, 1, original.clone());
+        doc.selection = Some(Selection::shape((0, 0), (2, 0), false));
+        let shift = |d: &mut Document, n| {
+            let next = d.selection.as_ref().unwrap().shifted(n, 0, d);
+            d.move_selection(next);
+        };
+        shift(&mut doc, 3);
+        let first = doc.pixels().to_vec();
+        assert_eq!(doc.copy_selection().pixels, original[..3]);
+        shift(&mut doc, 1);
+        assert_eq!(doc.pixels()[3], BLUE);
+        assert_eq!(doc.pixels()[5], BLUE);
+        assert_eq!(doc.pixels()[6], RED);
+        shift(&mut doc, 2);
+        assert_eq!(doc.copy_selection().pixels, original[..3]);
+        assert_eq!(doc.pixels()[3..6], [BLUE; 3]);
+        doc.clear_selection();
+        assert_eq!(&doc.pixels()[3..], &original[3..]);
+        for _ in 0..3 {
+            doc.step(false);
+        }
+        assert_eq!(doc.pixels(), first);
+        doc.step(false);
+        assert_eq!(doc.pixels(), original);
+    }
+
+    #[test]
+    fn lasso_closes_concave_path_and_moves_only_the_interior() {
+        let mask = Selection::lasso(&[
+            (1, 1),
+            (7, 1),
+            (7, 7),
+            (5, 7),
+            (5, 3),
+            (3, 3),
+            (3, 7),
+            (1, 7),
+        ])
+        .unwrap();
+        assert!(mask.contains(1, 5) && mask.contains(4, 2));
+        assert!(!mask.contains(4, 5));
+        assert_eq!(mask.runs().filter(|(y, _)| *y == 5).count(), 2);
+        let mut doc = Document::from_pixels(16, 8, vec![RED; 128]);
+        let dest = mask.shifted(8, 0, &doc);
+        doc.selection = Some(mask);
+        doc.move_selection(dest);
+        assert_eq!(doc.sample((4, 5)), RED);
+        assert_eq!(doc.sample((2, 5)), [0; 4]);
+        assert_eq!(doc.copy_selection().pixels[4 * 7 + 3], [0; 4]);
     }
 }

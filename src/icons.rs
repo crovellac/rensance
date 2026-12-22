@@ -24,7 +24,7 @@ use Tool::*;
 
 pub const TOOLS: [(Tool, &str); 14] = [
     (Select, "Rectangular selection"),
-    (OvalSelect, "Elliptical selection"),
+    (OvalSelect, "Ellipse or lasso"),
     (Eraser, "Eraser"),
     (Fill, "Fill bucket"),
     (Dropper, "Pick color"),

@@ -107,6 +107,7 @@ impl Document {
     }
 
     pub fn line(&mut self, from: Point, to: Point, diameter: u32, color: Pixel) {
+        self.place_selection();
         walk_line(from, to, |x, y| self.stamp(x, y, diameter as i32, color));
     }
 

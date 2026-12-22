@@ -5,6 +5,7 @@ use egui::{Color32, Stroke as Pen, vec2};
 pub(super) struct Drag {
     anchor: Point,
     moving: bool,
+    path: Option<Vec<Point>>,
     mask: Selection,
 }
 
@@ -27,23 +28,26 @@ impl Drag {
         let dest = &self.mask;
         let stride = region.size()[0];
         let mut set = |x: usize, y: usize, color: Pixel| {
+            if x < region.min[0] || y < region.min[1] || x > region.max[0] || y > region.max[1] {
+                return;
+            }
             let start = ((y - region.min[1]) * stride + x - region.min[0]) * 4;
             bytes[start..start + 4].copy_from_slice(&doc.preview_pixel(y * doc.width + x, color));
         };
         for (y, r) in source.runs() {
             for x in r {
-                set(x, y, [0; 4]);
+                set(x, y, source.under(x, y));
             }
         }
         for (y, r) in dest.runs() {
             for x in r {
-                let src = (y - dest.y + source.y) * doc.width + x - dest.x + source.x;
+                let ink = source.ink(doc, x - dest.x + source.x, y - dest.y + source.y);
                 let base = if source.contains(x, y) {
-                    [0; 4]
+                    source.under(x, y)
                 } else {
                     doc.pixels()[y * doc.width + x]
                 };
-                set(x, y, over(base, doc.pixels()[src], 100));
+                set(x, y, over(base, ink, 100));
             }
         }
     }
@@ -59,7 +63,7 @@ impl Painting {
         }
     }
 
-    pub fn selection_input(&mut self, response: &Response, paper: Rect, oval: bool) {
+    pub fn selection_input(&mut self, response: &Response, paper: Rect, oval: bool, lasso: bool) {
         let bounds = paper.intersect(response.interact_rect);
         let owns =
             response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped();
@@ -109,6 +113,7 @@ impl Painting {
                         self.drag = Some(Drag {
                             anchor,
                             moving,
+                            path: (lasso && !moving).then(|| vec![anchor]),
                             mask,
                         });
                         continue;
@@ -152,6 +157,13 @@ impl Painting {
                     if release && original != (drag.mask.x, drag.mask.y) {
                         doc.move_selection(drag.mask.clone());
                     }
+                } else if let Some(path) = &mut drag.path {
+                    if path.last() != Some(&point) {
+                        path.push(point);
+                    }
+                    if release {
+                        doc.selection = Selection::lasso(path);
+                    }
                 } else {
                     let mut figure = Figure {
                         start,
@@ -190,6 +202,22 @@ impl Painting {
     }
 
     pub fn marquee(&self, ui: &Ui, paper: Rect) {
+        if let Some(path) = self.drag.as_ref().and_then(|drag| drag.path.as_ref()) {
+            let scale = paper.size() / self.dimensions();
+            let points: Vec<_> = path
+                .iter()
+                .map(|&(x, y)| paper.min + vec2(x as f32 + 0.5, y as f32 + 0.5) * scale)
+                .collect();
+            if points.len() > 1 {
+                let painter = ui.painter().with_clip_rect(paper);
+                painter.add(egui::Shape::line(
+                    points.clone(),
+                    Pen::new(3_f32, Color32::WHITE),
+                ));
+                painter.add(egui::Shape::line(points, Pen::new(1_f32, Color32::BLACK)));
+            }
+            return;
+        }
         let Some(mask) = self.visible_selection() else {
             return;
         };

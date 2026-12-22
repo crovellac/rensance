@@ -17,8 +17,8 @@
 
 ## Selections
 
-- `document/selection.rs` stores a mask as half-open horizontal runs relative to a tight bounding box. The shape tools supply rectangle and ellipse geometry. Inversion takes the complement of each row. Paint operations test the mask, and flood fill treats its boundary as a barrier.
-- `painting/marquee.rs` draws animated edges and composites a move preview from the original pixels. Release commits an overlap-safe move. Escape restores the original display.
+- `document/selection.rs` stores a mask as half-open horizontal runs relative to a tight bounding box. The shape tools supply rectangle and ellipse geometry. Freehand paths close on release. Scanline intersections paired by the even-odd rule and Bresenham boundary pixels produce the same row representation. Inversion takes the complement of each row. Paint operations test the mask, and flood fill treats its boundary as a barrier.
+- `painting/marquee.rs` draws animated edges and composites a move preview from the original pixels. Release records an undoable move. The active selection retains the source cutout and a copy of the background underneath its latest placement. Further moves restore that background before sampling the next destination, including overlapping areas. Escape during a drag restores the previous display. Deselecting drops both buffers.
 - `app/clipboard.rs` keeps an arboard clipboard owner alive on Linux. Clipboard images use straight RGBA. Cut clears pixels after a successful write. Pasting onto a larger canvas uses a new transparent layer. Crop and paste with expansion swap complete layer stacks and dimensions as a single undoable change.
 - The selection mask is transient. Replacing a document or stepping through history clears it. Clipboard contents and masks are excluded from project files.
 
@@ -36,7 +36,7 @@
 
 ## Captions
 
-- `document/margins.rs` copies each row into a larger buffer and records one reversible canvas change. New pixels are white on the lowest fully opaque visible layer and transparent elsewhere. If no such layer exists, a new bottom layer supplies only the white margins.
+- `document/margins.rs` copies the overlapping rows into a new buffer and records one reversible canvas change. Exact sizing and the corner grip share the same top-left anchored crop and extension logic. The grip uses the original display scale until release. New pixels are white on the lowest fully opaque visible layer and transparent elsewhere. If no such layer exists, a new bottom layer supplies only the white margins.
 - `app/text.rs` owns the draft, font controls and placement. A worker discovers installed fonts on first use. The bundled Ubuntu face is available during discovery. The editor keeps layer controls disabled until the draft ends.
 - `caption.rs` shapes multiline text with cosmic-text and rasterizes a clipped coverage mask with Swash at document resolution. Geometry or text changes rebuild the mask. Color changes reuse it. Preview recomposites the active layer with the mask into the display buffer. Applying writes the same coverage through the selection-aware pixel history path. Projects and exports only need raster pixels.
 

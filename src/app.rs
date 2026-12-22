@@ -1,3 +1,4 @@
+mod canvas_size;
 mod clipboard;
 mod commands;
 mod desktop;
@@ -22,6 +23,7 @@ pub struct Rensance {
     warning: Option<String>,
     new_size: (u32, u32),
     zoom: Zoom,
+    canvas_drag: Option<egui::Pos2>,
     zoom_anchor: Option<egui::Vec2>,
     painting: Painting,
     text: text::Editor,
@@ -35,6 +37,7 @@ pub struct Rensance {
     tolerance: u8,
     shape_size: u32,
     filled: bool,
+    lasso: bool,
     tool: Tool,
     foreground: Color32,
     background: Color32,
@@ -278,11 +281,18 @@ impl Rensance {
                     ui.label("Left-click for foreground, right-click for background.");
                 }
                 Tool::Select | Tool::OvalSelect => {
+                    if self.tool == Tool::OvalSelect {
+                        ui.selectable_value(&mut self.lasso, false, "Ellipse");
+                        ui.selectable_value(&mut self.lasso, true, "Lasso");
+                        ui.separator();
+                    }
                     if let Some(s) = self.painting.visible_selection() {
                         ui.label(format!("{} × {} px", s.width, s.height));
                         ui.label("Drag to move · Alt to replace · Esc to clear");
                     } else {
-                        ui.label(if self.tool == Tool::OvalSelect {
+                        ui.label(if self.tool == Tool::OvalSelect && self.lasso {
+                            "Drag a freehand outline. Release to close."
+                        } else if self.tool == Tool::OvalSelect {
                             "Drag to select · Shift for a circle"
                         } else {
                             "Drag to select · Shift for a square"
@@ -333,7 +343,10 @@ impl Rensance {
         let available = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
         let dimensions = self.painting.dimensions();
-        let size = self.zoom.display_size(dimensions, available, ppp);
+        let grip = vec2(14., 14.);
+        let size =
+            self.zoom
+                .display_size(dimensions, (available - grip * 2.).max(vec2(1., 1.)), ppp);
         let scale = size.x / dimensions.x;
         let hand = self.tool == Tool::Hand;
         let selecting = matches!(self.tool, Tool::Select | Tool::OvalSelect);
@@ -358,13 +371,16 @@ impl Rensance {
         }
         let pixel = scroll
             .show(ui, |ui| {
-                let (area, response) =
-                    ui.allocate_exact_size(size.max(ui.available_size()), Sense::click_and_drag());
+                let (area, response) = ui.allocate_exact_size(
+                    (size + grip).max(ui.available_size()),
+                    Sense::click_and_drag(),
+                );
                 if hand && response.dragged() {
                     ui.scroll_with_delta(response.drag_delta());
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 }
-                let origin = (area.center() - size * 0.5).round_to_pixels(ppp);
+                let room = area.size() - size;
+                let origin = (area.min + (room * 0.5).min(room - grip)).round_to_pixels(ppp);
                 let paper = Rect::from_min_size(origin, size);
                 let pixel = response
                     .hover_pos()
@@ -413,8 +429,12 @@ impl Rensance {
                 if self.tool == Tool::Text {
                     self.text_input(&response, pixel);
                 } else if selecting {
-                    self.painting
-                        .selection_input(&response, paper, self.tool == Tool::OvalSelect);
+                    self.painting.selection_input(
+                        &response,
+                        paper,
+                        self.tool == Tool::OvalSelect,
+                        self.tool == Tool::OvalSelect && self.lasso,
+                    );
                 } else if let Some((button, [r, g, b, _])) =
                     self.painting.input(&response, paper, brush)
                 {
@@ -440,6 +460,7 @@ impl Rensance {
                     StrokeKind::Outside,
                 );
                 self.painting.marquee(ui, paper);
+                self.canvas_handle(ui, paper);
                 pixel
             })
             .inner;
@@ -489,7 +510,7 @@ impl eframe::App for Rensance {
                     .allocate_ui(space, |ui| {
                         Frame::NONE
                             .fill(workspace)
-                            .inner_margin(12)
+                            .inner_margin(3)
                             .show(ui, |ui| self.viewport(ui))
                             .inner
                     })
@@ -866,5 +887,59 @@ mod tests {
             let egui::ImageData::Color(image) = &delta.image;
             assert_eq!(image.pixels, [color]);
         }
+    }
+
+    #[test]
+    fn corner_drag_resizes_only_on_release() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.painting = Painting::new(crate::document::Document::blank(100, 80));
+        app.zoom = Zoom::Percent(200);
+        frame(&mut app, &ctx, vec![]);
+        let start = pos2(357., 287.);
+        let end = start + vec2(32., -24.);
+        let left = PointerButton::Primary;
+        frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerMoved(start), button(start, left, true)],
+        );
+        frame(&mut app, &ctx, vec![Event::PointerMoved(end)]);
+        assert_eq!(app.painting.dimensions(), vec2(100., 80.));
+        frame(&mut app, &ctx, vec![button(end, left, false)]);
+        assert_eq!(app.painting.dimensions(), vec2(116., 68.));
+        app.painting.document.step(false);
+        assert!(!app.painting.document.history.modified());
+    }
+
+    #[test]
+    fn freehand_mode_uses_pointer_path() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.painting = Painting::new(crate::document::Document::blank(80, 60));
+        app.zoom = Zoom::Percent(800);
+        app.tool = Tool::OvalSelect;
+        app.lasso = true;
+        let left = PointerButton::Primary;
+        frame(&mut app, &ctx, vec![]);
+        let start = pos2(12., 12.);
+        let end = pos2(12., 92.);
+        frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerMoved(start), button(start, left, true)],
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::PointerMoved(pos2(92., 12.)),
+                Event::PointerMoved(end),
+            ],
+        );
+        frame(&mut app, &ctx, vec![button(end, left, false)]);
+        let mask = app.painting.visible_selection().unwrap();
+        assert!(mask.contains(2, 2));
+        assert!(!mask.contains(9, 9));
     }
 }

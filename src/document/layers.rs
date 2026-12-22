@@ -93,6 +93,9 @@ impl Document {
             || layer.opacity != 100
     }
     pub fn select(&mut self, i: usize) {
+        if self.active != i {
+            self.place_selection();
+        }
         self.history.finish();
         self.active = i;
     }
@@ -110,6 +113,7 @@ impl Document {
         }
     }
     pub(super) fn change(&mut self, mut change: Change, next: usize) {
+        self.place_selection();
         self.history.finish();
         change.apply(&mut self.layers, &mut self.width);
         self.height = self.layers[0].pixels.len() / self.width;
