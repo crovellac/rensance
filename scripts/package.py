@@ -30,8 +30,11 @@ with tempfile.TemporaryDirectory(dir=target) as staging:
     if system == "Darwin":
         contents = folder / "Rensance.app" / "Contents"
         (contents / "MacOS").mkdir(parents=True)
+        (contents / "Resources").mkdir()
+        shutil.copy2(root / "assets/generated/Rensance.icns", contents / "Resources")
         shutil.copy2(binary, contents / "MacOS" / "Rensance")
         (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIconFile": "Rensance.icns",
             "CFBundleExecutable": "Rensance",
             "CFBundleName": "Rensance",
             "CFBundleIdentifier": "org.rensance.editor",
@@ -43,6 +46,13 @@ with tempfile.TemporaryDirectory(dir=target) as staging:
         subprocess.run(["codesign", "--force", "--sign", "-", contents.parent], check=True)
     else:
         shutil.copy2(binary, folder)
+        if system == "Linux":
+            (folder / "scripts").mkdir()
+            shutil.copy2(root / "scripts/install-linux.py", folder / "scripts")
+            icons = folder / "assets/generated"
+            icons.mkdir(parents=True)
+            for icon in (root / "assets/generated").glob("*.png"):
+                shutil.copy2(icon, icons)
     archive = Path(shutil.make_archive(str(dest / name), "gztar" if system == "Linux" else "zip",
                                        root_dir=staging, base_dir=name))
     if archive.suffix == ".zip":

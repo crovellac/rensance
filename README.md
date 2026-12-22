@@ -44,6 +44,19 @@ Rensance stores preferences and recovery projects locally in the following direc
 | Windows | `%LOCALAPPDATA%\Rensance` |
 | macOS | `~/Library/Application Support/Rensance` |
 
+## Application icon and Linux launcher
+
+The original pixel art is in `assets/icon.rens`. Export the square artwork as `assets/icon.png`, then run `cargo run --locked --example icons` and commit the updated `assets/generated` files with the artwork. The generator produces PNG sizes, a Windows ICO and a macOS ICNS. Larger sizes preserve the original pixel grid.
+
+To install or update the Linux launcher from this checkout, run the following commands.
+
+```sh
+cargo build --release --locked
+python3 scripts/install-linux.py
+```
+
+From an extracted Linux package, just run the second command. It installs a copy of the executable at `~/.local/bin/rensance` and the desktop entry and icons in the current user's data directory. Restart Rensance from the applications menu to pick up changes. The Wayland application ID and launcher name share the identifier `org.rensance.editor`.
+
 ## Desktop packages
 
 With Python 3.11 or later and stable Rust installed, run `python3 scripts/package.py` (on Windows, `py -3 scripts/package.py`). The script builds the host platform's release executable and writes an archive and SHA-256 checksum under `target/packages`. Extract the archive before launching. On Linux run `./rensance`, on Windows open `rensance.exe`, and on macOS open `Rensance.app`. Linux still needs compatible system libraries and graphics support. The Windows executable is unsigned. The macOS app uses an ad hoc signature and has not been notarized.
