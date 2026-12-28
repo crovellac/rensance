@@ -40,11 +40,48 @@ pub fn pixel_at(dimensions: Vec2, canvas: Rect, pointer: Pos2) -> Option<(u32, u
     {
         return None;
     }
-    let pixel = relative / canvas.size() * dimensions;
-    Some((
+    Some(pixel_index(
+        relative / canvas.size() * dimensions,
+        dimensions,
+    ))
+}
+
+fn pixel_index(pixel: Vec2, dimensions: Vec2) -> (u32, u32) {
+    (
         (pixel.x as u32).min(dimensions.x as u32 - 1),
         (pixel.y as u32).min(dimensions.y as u32 - 1),
-    ))
+    )
+}
+
+/// Clamp drag endpoints to the last visible pixel, including the far edge.
+pub fn clamped_pixel(dimensions: Vec2, paper: Rect, bounds: Rect, pos: Pos2) -> (u32, u32) {
+    let relative = bounds.clamp(pos).min(eframe::egui::pos2(
+        bounds.max.x.next_down(),
+        bounds.max.y.next_down(),
+    )) - paper.min;
+    pixel_index(relative / paper.size() * dimensions, dimensions)
+}
+
+/// Clip a pointer segment, including a fast drag with both endpoints outside.
+pub fn clip_segment(bounds: Rect, a: Pos2, b: Pos2) -> Option<(Pos2, Pos2)> {
+    let d = b - a;
+    let (mut first, mut last) = (0_f32, 1_f32);
+    for axis in 0..2 {
+        if d[axis] == 0. {
+            if a[axis] < bounds.min[axis] || a[axis] >= bounds.max[axis] {
+                return None;
+            }
+        } else {
+            let t0 = (bounds.min[axis] - a[axis]) / d[axis];
+            let t1 = (bounds.max[axis] - a[axis]) / d[axis];
+            first = first.max(t0.min(t1));
+            last = last.min(t0.max(t1));
+            if first > last {
+                return None;
+            }
+        }
+    }
+    Some((a + d * first, a + d * last))
 }
 
 #[cfg(test)]

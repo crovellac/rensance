@@ -14,7 +14,7 @@ cargo run --locked
 
 ## Canvas size
 
-Choose **Image → Canvas size** to type the final width and height in pixels. You can also drag the blue square just outside the bottom-right corner. Watch the size readout and release to apply, or press Escape during a drag to cancel. These controls keep the upper-left corner fixed, add white space when growing and crop the right and bottom edges when shrinking. Undo restores all layers.
+Choose **Image → Canvas size** to type the final width and height in pixels. Pick which edges to change independently (left or right, top or bottom). For example, choose Top and increase the height by 100 to add 100 transparent rows above the picture. Shrinking crops the chosen edges. You can also drag the blue square just outside the bottom-right corner. Watch the size readout and release to apply, or press Escape during a drag to cancel. The grip always adjusts the right and bottom edges. New space is transparent. Use **Image → Extend canvas** for white margins. Undo restores all layers.
 
 Use **Image → Extend canvas** to add space on other sides, or **Image → Resize image** to scale the artwork.
 
@@ -78,6 +78,8 @@ Text uses the active selection and clips at the image edges. Each caption accept
 
 ![Circular cutout pasted onto a separate layer](docs/selections.png)
 
+You can start a selection or drawing stroke in the gray workspace and drag across the canvas edges. For example, start above and to the left of the picture, then drag past the right edge to select a full-width strip.
+
 Choose either selection tool in the first row. Hold Shift while dragging a rectangle or ellipse for a square or circle. For a freehand cutout, choose the ellipse button (U), then **Lasso** in the toolbar. Trace the outline and release to close it.
 
 Drag inside the animated boundary to move pixels on the active layer. You can move the same cutout repeatedly. Each move restores the pixels underneath the previous placement, and Copy or Cut uses the original cutout. Each completed move is undoable. Click outside or press Escape while idle to place the cutout and clear the selection. Drawing into it or changing layers also places it. Escape during a drag cancels just that drag. Drag outside to start a new selection, or Alt-drag to start one inside the current selection.
@@ -92,10 +94,13 @@ While a selection is active, drawing and fills stay inside it. Selections are te
 | Cut | Ctrl+X | Cmd+X |
 | Copy | Ctrl+C | Cmd+C |
 | Paste | Ctrl+V | Cmd+V |
+| Paste as Layer | Ctrl+Shift+V | Cmd+Shift+V |
 | Clear selected pixels | Delete or Backspace | Delete or Backspace |
 
 - **Copy** sends the active layer's selected pixels to the system clipboard. Without a selection it copies the whole active layer. Pixels outside an elliptical selection are transparent. **Cut** clears the selected pixels only after copying succeeds.
-- **Paste** inserts a selected layer above the active layer. It starts at the selection's upper left, or centered if there is no selection. Larger clipboard images expand the canvas without scaling existing layers, subject to the canvas and layer limits.
+- **Edit → Paste** floats the image on the active visible layer. Drag to position it, then click outside or press Escape while idle to place it. Delete or Undo cancels a floating paste. Switching tools or layers, saving, or exporting places it.
+- **Edit → Paste as Layer** inserts a new layer above the active layer. **File → Open as Layer** does the same from a file, keeping your current document and filename. A Rensance project imports as one composite of its visible layers.
+- Both paste modes and Open as Layer start at the selection's upper left, or centered if there is no selection. Larger images expand the canvas without scaling existing layers, subject to the canvas and layer limits.
 - **Image → Crop to selection** trims every layer, including hidden layers, to the rectangular bounds of the selection. To make a circular cutout, copy the ellipse and paste it onto a new layer instead.
 - Undo and redo clear the current selection. Each move, cut, paste, delete or crop is a single history action.
 
@@ -130,12 +135,13 @@ Drag to preview lines and shapes. Release to commit or press Escape to cancel. E
 
 ## Files and history
 
-Open an image or start with the white 1280 × 720 canvas. File → New lets you choose dimensions and remembers them until you quit. The maximum is 16,777,216 pixels total and 8192 per side, subject to the graphics device's texture limit.
+Open an image or start with the transparent 1280 × 720 canvas. File → New lets you choose dimensions and remembers them until you quit. The maximum is 16,777,216 pixels total and 8192 per side, subject to the graphics device's texture limit.
 
 | Command | Windows and Linux | macOS |
 |---|---|---|
 | New | Ctrl+N | Cmd+N |
 | Open | Ctrl+O | Cmd+O |
+| Open as Layer | Ctrl+Shift+O | Cmd+Shift+O |
 | Save | Ctrl+S | Cmd+S |
 | Save As | Ctrl+Shift+S | Cmd+Shift+S |
 | Export copy | Ctrl+E | Cmd+E |
@@ -144,7 +150,7 @@ Open an image or start with the white 1280 × 720 canvas. File → New lets you 
 
 **Save** updates the current file. **Save As** switches to a new file. **Export copy** writes a separate image and leaves the current filename and unsaved status alone. An asterisk in the window title indicates unsaved edits. New, Open and Exit offer to save them first.
 
-Choose the format by typing the filename extension. PNG is the default for flat image exports. Use PNG or TIFF for lossless 8-bit RGBA. JPEG uses quality 92 with a white backing. Static GIF uses a limited palette and binary transparency. Files with multiple frames or pages prompt before importing only the first image into an untitled document. Metadata and higher bit depths are not preserved. Use Export copy to keep original files intact.
+Choose the format by typing the filename extension. PNG is the default for flat image exports. Use PNG or TIFF for lossless 8-bit RGBA. JPEG uses quality 92 with a white backing. Static GIF uses a limited palette and binary transparency. Files with multiple frames or pages prompt before importing only the first image into an untitled document or a new layer. Metadata and higher bit depths are not preserved. Use Export copy to keep original files intact.
 
 On Linux the native chooser uses the XDG desktop portal or Zenity.
 

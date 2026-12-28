@@ -273,16 +273,16 @@ mod tests {
             doc.figure(figure(kind));
             doc.history.finish();
             assert_eq!(doc.sample((5, 2)), RED);
-            assert_eq!(doc.sample((5, 5)), [255; 4]);
+            assert_eq!(doc.sample((5, 5)), [0; 4]);
             doc.fill((5, 5), BLUE, 0);
             doc.history.finish();
             assert_eq!(doc.sample((5, 5)), BLUE);
-            assert_eq!(doc.sample((0, 0)), [255; 4]);
+            assert_eq!(doc.sample((0, 0)), [0; 4]);
             doc.step(false);
-            assert_eq!(doc.sample((5, 5)), [255; 4]);
+            assert_eq!(doc.sample((5, 5)), [0; 4]);
             assert_eq!(doc.sample((5, 2)), RED);
             doc.step(false);
-            assert!(doc.pixels().iter().all(|&p| p == [255; 4]));
+            assert!(doc.pixels().iter().all(|&p| p == [0; 4]));
             doc.figure(Figure {
                 filled: true,
                 ..figure(kind)
@@ -290,11 +290,7 @@ mod tests {
             assert_eq!(doc.sample((5, 5)), RED);
             assert_eq!(
                 doc.sample((2, 2)),
-                if kind == Shape::Ellipse {
-                    [255; 4]
-                } else {
-                    RED
-                }
+                if kind == Shape::Ellipse { [0; 4] } else { RED }
             );
         }
     }

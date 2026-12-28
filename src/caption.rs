@@ -205,7 +205,7 @@ mod tests {
         assert_ne!(result[..200 * 55], before[..200 * 55]);
         assert_ne!(result[200 * 55..], before[200 * 55..]);
         for row in doc.pixels().as_chunks::<200>().0 {
-            assert!(row[38..].iter().all(|p| *p == [255; 4]));
+            assert!(row[38..].iter().all(|p| *p == [0; 4]));
         }
         doc.step(false);
         assert_eq!(doc.flattened(), before);

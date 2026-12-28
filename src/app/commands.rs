@@ -9,6 +9,7 @@ use std::path::PathBuf;
 pub(super) enum Command {
     New,
     Open,
+    OpenLayer,
     Save,
     SaveAs,
     Export,
@@ -18,6 +19,7 @@ pub(super) enum Command {
     Cut,
     CopyImage,
     Paste,
+    PasteLayer,
     Delete,
     SelectAll,
     Deselect,
@@ -42,25 +44,27 @@ pub(super) enum Dialog {
     Rename(String),
     Flatten,
     Dimensions(u32, u32),
-    Canvas(usize, usize),
+    Canvas(usize, usize, crate::document::margins::Edges),
     Extend(crate::document::margins::Margins),
-    FirstImage(Box<Document>),
+    FirstImage(Box<Document>, Option<String>),
     Overwrite(PathBuf, bool, Option<Command>),
     Error(String),
 }
 
-const FILE: [(Command, &str, Key, bool); 5] = [
+const FILE: [(Command, &str, Key, bool); 6] = [
     (New, "New…", Key::N, false),
     (Open, "Open…", Key::O, false),
+    (OpenLayer, "Open as Layer…", Key::O, true),
     (Save, "Save", Key::S, false),
     (SaveAs, "Save As…", Key::S, true),
     (Export, "Export copy…", Key::E, false),
 ];
-const EDIT: [(Command, &str, Key, bool); 9] = [
+const EDIT: [(Command, &str, Key, bool); 10] = [
     (Undo, "Undo", Key::Z, false),
     (Redo, "Redo", Key::Y, false),
     (Cut, "Cut", Key::X, false),
     (CopyImage, "Copy", Key::C, false),
+    (PasteLayer, "Paste as Layer", Key::V, true),
     (Paste, "Paste", Key::V, false),
     (Delete, "Delete selection", Key::Delete, false),
     (SelectAll, "Select all", Key::A, false),
@@ -85,8 +89,8 @@ impl Rensance {
         let history = &doc.history;
         let layer = &doc.layers[doc.active];
         match cmd {
-            Undo => history.can_undo(),
-            Redo => history.can_redo(),
+            Undo => doc.has_paste() || history.can_undo(),
+            Redo => !doc.has_paste() && history.can_redo(),
             Cut | Delete => doc.selection.is_some() && layer.visible && layer.opacity > 0,
             Deselect | Invert | Crop => doc.selection.is_some(),
             _ => true,
@@ -124,7 +128,7 @@ impl Rensance {
         }
         if ui.button("Canvas size…").clicked() {
             let doc = &self.painting.document;
-            self.dialog = Some(Dialog::Canvas(doc.width, doc.height));
+            self.dialog = Some(Dialog::Canvas(doc.width, doc.height, Default::default()));
             ui.close();
         }
         ui.menu_button("Rotate and flip", |ui| {
@@ -156,10 +160,7 @@ impl Rensance {
 
     pub(super) fn shortcuts(&mut self, ctx: &Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
-            if self.dialog.is_none()
-                && !self.text.active()
-                && !self.painting.document.history.modified()
-            {
+            if self.dialog.is_none() && !self.text.active() && !self.painting.document.modified() {
                 self.clear_recovery();
                 return;
             }
@@ -207,6 +208,7 @@ impl Rensance {
             for (tool, _) in super::TOOLS {
                 if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, tool.key())) {
                     self.painting.finish();
+                    self.painting.document.commit_paste();
                     self.tool = tool;
                     return;
                 }
@@ -232,7 +234,7 @@ impl Rensance {
                     pressed: false,
                     modifiers,
                     ..
-                } if modifiers.command => Some(Paste),
+                } if modifiers.command => Some(if modifiers.shift { PasteLayer } else { Paste }),
                 _ => None,
             })
         });
@@ -244,6 +246,7 @@ impl Rensance {
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if !self.painting.cancel_drag() && !self.painting.is_drawing() {
+                self.painting.document.commit_paste();
                 self.painting.document.selection = None;
             }
             return;
@@ -270,6 +273,17 @@ impl Rensance {
     fn request(&mut self, cmd: Command, ctx: &Context) {
         self.finish_text(true);
         self.painting.finish();
+        if !matches!(
+            cmd,
+            Undo | Redo | CopyImage | Cut | Delete | Paste | PasteLayer | OpenLayer | Crop
+        ) {
+            let doc = &mut self.painting.document;
+            if matches!(cmd, Invert) {
+                doc.commit_paste_keep_selection();
+            } else {
+                doc.commit_paste();
+            }
+        }
         if matches!(cmd, New | Open | Exit) && self.painting.document.history.modified() {
             self.dialog = Some(Dialog::Changes(cmd));
         } else {
@@ -346,17 +360,16 @@ impl Rensance {
                     }
                 }
             }
-            Paste => {
+            Paste | PasteLayer => {
                 let limit = ctx.input(|i| i.max_texture_side);
-                match self
-                    .clipboard
-                    .read(limit)
-                    .and_then(|patch| self.painting.document.paste(patch, limit))
-                {
-                    Ok(()) => {
-                        self.tool = super::Tool::Select;
-                        self.zoom = Zoom::Fit;
-                    }
+                match self.clipboard.read(limit).and_then(|patch| {
+                    self.painting.document.paste(
+                        patch,
+                        (cmd == PasteLayer).then(|| "Pasted".into()),
+                        limit,
+                    )
+                }) {
+                    Ok(()) => self.tool = super::Tool::Select,
                     Err(err) => {
                         self.dialog = Some(Dialog::Error(format!(
                             "Could not paste the clipboard image.\n{err}"
@@ -365,7 +378,7 @@ impl Rensance {
                 }
             }
             New => self.dialog = Some(Dialog::Dimensions(self.new_size.0, self.new_size.1)),
-            Open => {
+            Open | OpenLayer => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter(
                         "Images and projects",
@@ -373,11 +386,26 @@ impl Rensance {
                     )
                     .pick_file()
                 {
+                    let layer_name = (cmd == OpenLayer).then(|| {
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .chars()
+                            .take(128)
+                            .collect::<String>()
+                    });
                     match files::open(&path, ctx.input(|i| i.max_texture_side)) {
                         Ok(opened) if opened.multiple => {
-                            self.dialog = Some(Dialog::FirstImage(Box::new(opened.document)))
+                            self.dialog =
+                                Some(Dialog::FirstImage(Box::new(opened.document), layer_name))
                         }
-                        Ok(opened) => self.replace(opened.document, Some(path)),
+                        Ok(opened) => {
+                            if let Some(name) = layer_name {
+                                self.insert_image(opened.document, name, ctx);
+                            } else {
+                                self.replace(opened.document, Some(path))
+                            }
+                        }
                         Err(err) => {
                             self.dialog = Some(Dialog::Error(format!(
                                 "Could not open {}.\n{err}",
@@ -395,6 +423,29 @@ impl Rensance {
             }
         }
         ctx.request_repaint();
+    }
+
+    fn insert_image(&mut self, mut image: Document, name: String, ctx: &Context) {
+        let pixels =
+            if image.layers.len() == 1 && image.layers[0].visible && image.layers[0].opacity == 100
+            {
+                std::mem::take(&mut image.layers[0].pixels)
+            } else {
+                image.flattened()
+            };
+        let patch = crate::document::selection::Patch {
+            width: image.width,
+            height: image.height,
+            pixels,
+        };
+        let limit = ctx.input(|i| i.max_texture_side);
+        match self.painting.document.paste(patch, Some(name), limit) {
+            Ok(()) => {
+                self.zoom = Zoom::Fit;
+                self.tool = super::Tool::Select;
+            }
+            Err(e) => self.dialog = Some(Dialog::Error(format!("Could not open as layer.\n{e}"))),
+        }
     }
 
     fn choose_save(&mut self, cmd: Command, after: Option<Command>, ctx: &Context) {
@@ -542,7 +593,7 @@ impl Rensance {
                 .action(crate::document::layers::Action::Flatten),
             (Accept, Dialog::Changes(cmd)) => self.choose_save(Save, Some(cmd), ctx),
             (Discard, Dialog::Changes(cmd)) => self.execute(cmd, ctx),
-            (Accept, Dialog::Canvas(w, h)) => self.resize_canvas(w, h, ctx),
+            (Accept, Dialog::Canvas(w, h, edges)) => self.resize_canvas(w, h, edges, ctx),
             (Accept, Dialog::Extend(m)) => {
                 if let Err(err) = self.painting.document.extend_canvas(m, limit) {
                     self.dialog = Some(Dialog::Error(err.to_string()));
@@ -555,7 +606,8 @@ impl Rensance {
                 self.new_size = (w, h);
                 self.replace(Document::blank(w as usize, h as usize), None);
             }
-            (Accept, Dialog::FirstImage(doc)) => self.replace(*doc, None),
+            (Accept, Dialog::FirstImage(doc, None)) => self.replace(*doc, None),
+            (Accept, Dialog::FirstImage(doc, Some(name))) => self.insert_image(*doc, name, ctx),
             (Accept, Dialog::Overwrite(path, export, after)) => {
                 self.write(path, export, after, ctx)
             }
@@ -690,17 +742,27 @@ impl Dialog {
                 ui.label("Discarding will lose your unsaved edits.");
                 "Save"
             }
-            Self::Canvas(w, h) => {
+            Self::Canvas(w, h, edges) => {
                 ui.heading("Canvas size");
-                ui.label("Keep the top left fixed. Add white space or crop the right and bottom edges without scaling.");
+                ui.label("Choose which edges to extend with transparency or crop.");
                 ui.horizontal(|ui| {
                     ui.label("Width");
                     ui.add(egui::DragValue::new(w).range(1..=8192).suffix(" px"));
                     ui.label("Height");
                     ui.add(egui::DragValue::new(h).range(1..=8192).suffix(" px"));
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Change width on");
+                    ui.selectable_value(&mut edges.left, true, "Left");
+                    ui.selectable_value(&mut edges.left, false, "Right");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Change height on");
+                    ui.selectable_value(&mut edges.top, true, "Top");
+                    ui.selectable_value(&mut edges.top, false, "Bottom");
+                });
                 enabled = (*w, *h) != (doc.width, doc.height);
-                if let Err(e) = doc.check_canvas(*w, *h, limit) {
+                if let Err(e) = doc.check_size(*w as u32, *h as u32, limit) {
                     enabled = false;
                     ui.label(e.to_string());
                 } else if *w < doc.width || *h < doc.height {
@@ -749,9 +811,9 @@ impl Dialog {
                 }
                 "Create"
             }
-            Self::FirstImage(_) => {
+            Self::FirstImage(_, name) => {
                 ui.heading("Open only the first image?");
-                ui.label("This file has multiple frames or pages. Only the first will open as an untitled image.");
+                ui.label(if name.is_some(){"Only the first frame or page will be added as a layer."}else{"This file has multiple frames or pages. Only the first will open as an untitled image."});
                 "Open first image"
             }
             Self::Overwrite(path, ..) => {
@@ -811,7 +873,7 @@ mod tests {
         assert!(!app.closing);
         assert_eq!(
             files::open(&source, 8192).unwrap().document.pixels()[0],
-            [255; 4]
+            [0; 4]
         );
         app.write(project.clone(), false, None, &ctx);
         assert!(!app.painting.document.history.modified());
@@ -863,7 +925,7 @@ mod tests {
         );
         assert_eq!(
             files::open(&original, 8192).unwrap().document.pixels()[0],
-            [255; 4]
+            [0; 4]
         );
         app.request(Save, &ctx);
         assert!(!app.painting.document.history.modified());
@@ -912,6 +974,22 @@ mod release_tests {
     }
 
     #[test]
+    #[ignore = "writes the system clipboard, run only on an isolated display"]
+    fn native_clipboard_paste_preserves_zoom() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.replace(Document::blank(4, 4), None);
+        app.zoom = Zoom::Percent(50);
+        app.request(CopyImage, &ctx);
+        app.request(Paste, &ctx);
+        assert!(app.painting.document.has_paste());
+        assert!(app.zoom == Zoom::Percent(50));
+        app.request(PasteLayer, &ctx);
+        assert_eq!(app.painting.document.layers.len(), 2);
+        assert!(app.zoom == Zoom::Percent(50));
+    }
+
+    #[test]
     fn annotate_jpeg_and_export_lossless_copy() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("photo.jpg");
@@ -943,5 +1021,27 @@ mod release_tests {
         assert_eq!(copy.sample((30, 30)), center);
         assert_eq!(std::fs::read(&src).unwrap(), original);
         assert_eq!(app.path, Some(src));
+    }
+
+    #[test]
+    fn open_as_layer_preserves_document_and_uses_file_name() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        let path = PathBuf::from("drawing.rens");
+        app.replace(Document::blank(3, 3), Some(path.clone()));
+        app.insert_image(
+            Document::from_pixels(1, 1, vec![[255; 4]]),
+            "picture.png".into(),
+            &ctx,
+        );
+        assert_eq!(app.path, Some(path));
+        let doc = &mut app.painting.document;
+        assert_eq!(doc.active, 1);
+        assert_eq!(doc.layer_name(), "picture.png");
+        assert_eq!(doc.sample((1, 1)), [255; 4]);
+        assert_eq!(doc.layers[0].pixels, [[0; 4]; 9]);
+        doc.step(false);
+        assert_eq!(doc.layers.len(), 1);
+        assert!(!doc.modified());
     }
 }

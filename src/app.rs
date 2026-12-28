@@ -163,6 +163,7 @@ impl Rensance {
                     if response.clicked() && !selected {
                         self.finish_text(true);
                         self.painting.finish();
+                        self.painting.document.commit_paste();
                         self.tool = *tool;
                     }
                     response.on_hover_text(format!("{} ({})", label, tool.key().name()));
@@ -288,7 +289,11 @@ impl Rensance {
                     }
                     if let Some(s) = self.painting.visible_selection() {
                         ui.label(format!("{} × {} px", s.width, s.height));
-                        ui.label("Drag to move · Alt to replace · Esc to clear");
+                        ui.label(if self.painting.document.has_paste() {
+                            "Drag to move · Click outside or Esc to place · Delete to cancel"
+                        } else {
+                            "Drag to move · Alt to replace · Esc to clear"
+                        });
                     } else {
                         ui.label(if self.tool == Tool::OvalSelect && self.lasso {
                             "Drag a freehand outline. Release to close."
@@ -527,7 +532,7 @@ impl eframe::App for Rensance {
                         )
                         .on_hover_text(&layer.name);
                     }
-                    ui.label(if self.painting.document.history.modified() {
+                    ui.label(if self.painting.document.modified() {
                         "Modified"
                     } else {
                         "Ready"
@@ -569,7 +574,7 @@ impl eframe::App for Rensance {
             .and_then(|p| p.file_name())
             .unwrap_or("Untitled".as_ref())
             .to_string_lossy();
-        let mark = if self.painting.document.history.modified() {
+        let mark = if self.painting.document.modified() {
             "*"
         } else {
             ""
@@ -703,7 +708,7 @@ mod tests {
         );
         frame(&mut app, &ctx, vec![Event::PointerMoved(dest)]);
         assert_eq!(app.painting.visible_selection().unwrap().x, 17);
-        assert_eq!(app.painting.document.sample((6, 6)), [255; 4]);
+        assert_eq!(app.painting.document.sample((6, 6)), [0; 4]);
         assert!(app.painting.cancel_drag());
         frame(&mut app, &ctx, vec![button(dest, left, false)]);
         assert_eq!(app.painting.visible_selection().unwrap().x, 1);
@@ -731,7 +736,7 @@ mod tests {
         frame(&mut app, &ctx, press());
         frame(&mut app, &ctx, vec![Event::PointerMoved(end)]);
         assert!(!app.painting.document.history.modified());
-        assert_eq!(app.painting.document.sample((6, 1)), [255; 4]);
+        assert_eq!(app.painting.document.sample((6, 1)), [0; 4]);
         frame(
             &mut app,
             &ctx,
@@ -757,7 +762,7 @@ mod tests {
             ],
         );
         assert_eq!(app.painting.document.sample((6, 1)), [255, 0, 0, 255]);
-        assert_eq!(app.painting.document.sample((6, 6)), [255; 4]);
+        assert_eq!(app.painting.document.sample((6, 6)), [0; 4]);
         app.tool = Tool::Dropper;
         let top = pos2(52., 12.);
         frame(
@@ -862,7 +867,7 @@ mod tests {
                     if x == y {
                         Color32::BLACK
                     } else {
-                        Color32::WHITE
+                        Color32::TRANSPARENT
                     }
                 );
             }
@@ -941,5 +946,75 @@ mod tests {
         let mask = app.painting.visible_selection().unwrap();
         assert!(mask.contains(2, 2));
         assert!(!mask.contains(9, 9));
+    }
+
+    fn workspace_drag(app: &mut Rensance, ctx: &Context, from: Pos2, to: Pos2) {
+        let left = PointerButton::Primary;
+        frame(app, ctx, vec![]);
+        frame(
+            app,
+            ctx,
+            vec![Event::PointerMoved(from), button(from, left, true)],
+        );
+        frame(app, ctx, vec![Event::PointerMoved(to)]);
+        frame(app, ctx, vec![button(to, left, false)]);
+    }
+
+    #[test]
+    fn outside_drags_cover_top_strip_and_cross_both_edges() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.painting = Painting::new(crate::document::Document::blank(100, 80));
+        app.zoom = Zoom::Percent(200);
+        app.tool = Tool::Select;
+        // Paper spans [150,350) x [120,280).
+        workspace_drag(&mut app, &ctx, pos2(120., 90.), pos2(390., 159.));
+        let s = app.painting.visible_selection().unwrap();
+        assert_eq!((s.x, s.y, s.width, s.height), (0, 0, 100, 20));
+        for tool in [Tool::Line, Tool::Pencil, Tool::Brush] {
+            app.painting = Painting::new(crate::document::Document::blank(100, 80));
+            app.tool = tool;
+            app.shape_size = 1;
+            workspace_drag(&mut app, &ctx, pos2(110., 90.), pos2(380., 90.));
+            assert!(!app.painting.document.modified());
+            workspace_drag(&mut app, &ctx, pos2(120., 161.), pos2(390., 161.));
+            for x in 0..100 {
+                assert_ne!(
+                    app.painting.document.sample((x, 20))[3],
+                    0,
+                    "{tool:?} at {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn click_outside_places_paste_once() {
+        let ctx = Context::default();
+        let mut app = Rensance::new(&ctx);
+        app.painting = Painting::new(crate::document::Document::blank(100, 80));
+        app.zoom = Zoom::Percent(200);
+        app.tool = Tool::Select;
+        app.painting
+            .document
+            .paste(
+                crate::document::selection::Patch {
+                    width: 10,
+                    height: 10,
+                    pixels: vec![[255; 4]; 100],
+                },
+                None,
+                8192,
+            )
+            .unwrap();
+        workspace_drag(&mut app, &ctx, pos2(250., 200.), pos2(280., 200.));
+        assert!(app.painting.document.has_paste());
+        assert_eq!(app.painting.document.sample((65, 40)), [0; 4]);
+        workspace_drag(&mut app, &ctx, pos2(165., 125.), pos2(165., 125.));
+        assert!(!app.painting.document.has_paste());
+        assert!(app.painting.visible_selection().is_none());
+        assert_eq!(app.painting.document.sample((65, 40)), [255; 4]);
+        app.painting.document.step(false);
+        assert!(!app.painting.document.modified());
     }
 }

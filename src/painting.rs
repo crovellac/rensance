@@ -30,6 +30,9 @@ pub struct Brush {
 }
 
 struct Stroke {
+    origin: egui::Pos2,
+    previous: egui::Pos2,
+    visible: bool,
     button: PointerButton,
     start: Point,
     last: Point,
@@ -42,6 +45,9 @@ struct Stroke {
 
 impl Stroke {
     fn figure(&self, doc: &Document, shift: bool) -> Option<Figure> {
+        if !self.visible {
+            return None;
+        }
         let Mode::Shape(kind, filled) = self.mode else {
             return None;
         };
@@ -151,12 +157,14 @@ impl Painting {
                         ..
                     } if owns_press
                         && self.stroke.is_none()
-                        && bounds.contains(pos)
+                        && response.interact_rect.contains(pos)
                         && matches!(button, PointerButton::Primary | PointerButton::Secondary) =>
                     {
-                        let Some(start) = canvas::pixel_at(dimensions, paper, pos) else {
+                        let inside = canvas::pixel_at(dimensions, paper, pos).is_some();
+                        if !inside && matches!(brush.mode, Mode::Dropper | Mode::Fill(_)) {
                             continue;
-                        };
+                        }
+                        let start = canvas::clamped_pixel(dimensions, paper, bounds, pos);
                         let color = if button == PointerButton::Primary {
                             brush.primary
                         } else {
@@ -170,6 +178,9 @@ impl Painting {
                             }
                             _ => {
                                 let mut stroke = Stroke {
+                                    origin: pos,
+                                    previous: pos,
+                                    visible: inside,
                                     button,
                                     start,
                                     last: start,
@@ -179,7 +190,9 @@ impl Painting {
                                     last_spray: now,
                                     cursor: start,
                                 };
-                                stroke.draw(&mut self.document, start, now, true);
+                                if inside {
+                                    stroke.draw(&mut self.document, start, now, true);
+                                }
                                 self.stroke = Some(stroke);
                             }
                         }
@@ -211,18 +224,39 @@ impl Painting {
                         } else {
                             None
                         };
-                        let clipped = bounds
-                            .clamp(pos)
-                            .min(egui::pos2(paper.max.x.next_down(), paper.max.y.next_down()));
-                        let point =
-                            canvas::pixel_at(dimensions, paper, clipped).unwrap_or(stroke.last);
-                        stroke.draw(&mut self.document, point, now, false);
+                        let pixel = |p| canvas::clamped_pixel(dimensions, paper, bounds, p);
+                        match stroke.mode {
+                            Mode::Shape(Shape::Line, _) => {
+                                let span = canvas::clip_segment(bounds, stroke.origin, pos);
+                                stroke.visible = span.is_some();
+                                if let Some((a, b)) = span {
+                                    stroke.start = pixel(a);
+                                    stroke.last = pixel(b);
+                                }
+                            }
+                            Mode::Shape(..) => {
+                                stroke.visible =
+                                    Rect::from_two_pos(stroke.origin, pos).intersects(bounds);
+                                stroke.last = pixel(pos);
+                            }
+                            _ => {
+                                if let Some((a, b)) =
+                                    canvas::clip_segment(bounds, stroke.previous, pos)
+                                {
+                                    if !stroke.visible {
+                                        stroke.last = pixel(a);
+                                        stroke.draw(&mut self.document, stroke.last, now, true);
+                                    }
+                                    stroke.draw(&mut self.document, pixel(b), now, false);
+                                }
+                                stroke.visible = bounds.contains(pos);
+                                stroke.previous = pos;
+                            }
+                        }
                         if let Some(shift) = release {
                             if let Some(figure) = stroke.figure(&self.document, shift) {
                                 self.document.figure(figure);
                             }
-                            self.finish();
-                        } else if !bounds.contains(pos) && !matches!(stroke.mode, Mode::Shape(..)) {
                             self.finish();
                         }
                     }
@@ -232,7 +266,7 @@ impl Painting {
             if let Some(stroke) = &mut self.stroke {
                 if !input.pointer.button_down(stroke.button) {
                     self.finish();
-                } else if matches!(stroke.mode, Mode::Spray(_)) {
+                } else if stroke.visible && matches!(stroke.mode, Mode::Spray(_)) {
                     stroke.draw(&mut self.document, stroke.cursor, now, false);
                 }
             }
@@ -240,7 +274,7 @@ impl Painting {
         if self
             .stroke
             .as_ref()
-            .is_some_and(|s| matches!(s.mode, Mode::Spray(_)))
+            .is_some_and(|s| s.visible && matches!(s.mode, Mode::Spray(_)))
         {
             response
                 .ctx
@@ -310,7 +344,16 @@ impl Painting {
                 // The next frame must restore the old preview, including on Escape.
                 doc.invalidate(&area);
             }
-            if let Some(drag) = &self.drag {
+            if doc.has_paste() {
+                let mask = self
+                    .drag
+                    .as_ref()
+                    .filter(|d| d.moving)
+                    .map(|d| &d.mask)
+                    .or(doc.selection.as_ref())
+                    .unwrap();
+                doc.preview_paste(mask, &region, &mut bytes);
+            } else if let Some(drag) = &self.drag {
                 drag.preview(doc, &region, &mut bytes);
             }
             if let Some(caption) = caption {

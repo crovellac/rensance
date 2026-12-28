@@ -24,6 +24,13 @@ struct Lifted {
     under: Vec<Pixel>,
 }
 
+pub(super) struct Floating {
+    patch: Patch,
+    // Only oversized pastes need a provisional canvas enlargement.
+    previous: Option<Change>,
+}
+
+#[derive(Clone)]
 pub struct Patch {
     pub width: usize,
     pub height: usize,
@@ -248,6 +255,9 @@ impl Document {
     }
 
     pub fn copy_selection(&self) -> Patch {
+        if let Some(floating) = &self.floating {
+            return floating.patch.clone();
+        }
         let mask = self.selection.clone().unwrap_or_else(|| self.all());
         if let Some(lift) = mask.lifted {
             return Patch {
@@ -270,6 +280,9 @@ impl Document {
     }
 
     pub fn clear_selection(&mut self) {
+        if self.cancel_paste() {
+            return;
+        }
         if let Some(mut mask) = self.selection.take() {
             self.uncover(&mask);
             mask.lifted = None;
@@ -290,6 +303,12 @@ impl Document {
         let Some(mask) = self.selection.as_ref() else {
             return;
         };
+        if self.floating.is_some() {
+            self.invalidate(&mask.bounds());
+            self.invalidate(&dest.bounds());
+            self.selection = Some(dest);
+            return;
+        }
         let ink = match &mask.lifted {
             Some(lift) => lift.ink.clone(),
             None => Arc::new(self.copy_selection().pixels),
@@ -310,7 +329,16 @@ impl Document {
         self.history.finish();
     }
 
+    pub fn commit_paste_keep_selection(&mut self) {
+        if self.has_paste() {
+            let mask = self.selection.clone();
+            self.commit_paste();
+            self.selection = mask;
+        }
+    }
+
     pub fn crop(&mut self) {
+        self.commit_paste_keep_selection();
         let Some(s) = self.selection.take() else {
             return;
         };
@@ -343,12 +371,104 @@ impl Document {
         );
     }
 
-    pub fn paste(&mut self, patch: Patch, texture_limit: usize) -> crate::files::Result<()> {
+    pub fn has_paste(&self) -> bool {
+        self.floating.is_some()
+    }
+
+    /// Recovery follows the committed history revision, excluding a pending paste.
+    pub fn recovery_snapshot(&self) -> Self {
+        let (width, layers) = match self.floating.as_ref().and_then(|f| f.previous.as_ref()) {
+            Some(Change::Canvas { width, layers }) => (*width, layers),
+            _ => (self.width, &self.layers),
+        };
+        Self::from_layers(
+            width,
+            layers[0].pixels.len() / width,
+            layers.clone(),
+            self.active,
+        )
+    }
+
+    pub fn modified(&self) -> bool {
+        self.has_paste() || self.history.modified()
+    }
+
+    pub fn cancel_paste(&mut self) -> bool {
+        let Some(floating) = self.floating.take() else {
+            return false;
+        };
+        let mask = self.selection.take().unwrap();
+        if let Some(mut old) = floating.previous {
+            old.apply(&mut self.layers, &mut self.width);
+            self.height = self.pixels().len() / self.width;
+            self.dirty = Some(self.all().bounds());
+        } else {
+            self.invalidate(&mask.bounds());
+        }
+        true
+    }
+
+    pub fn commit_paste(&mut self) {
+        let Some(floating) = self.floating.take() else {
+            return;
+        };
+        let mask = self.selection.take().unwrap();
+        let active = self.active;
+        for (y, r) in mask.runs() {
+            for x in r {
+                let i = y * self.width + x;
+                let ink = floating.patch.pixels[mask.index(x, y)];
+                let color = layers::over(self.pixels()[i], ink, 100);
+                if floating.previous.is_some() {
+                    self.layers[active].pixels[i] = color;
+                } else {
+                    self.put(x, y, color);
+                }
+            }
+        }
+        if let Some(old) = floating.previous {
+            self.history.commit(old, active, active);
+        } else {
+            self.history.finish();
+        }
+        self.invalidate(&mask.bounds());
+    }
+
+    pub fn preview_paste(&self, mask: &Selection, region: &Region, bytes: &mut [u8]) {
+        let Some(floating) = &self.floating else {
+            return;
+        };
+        let stride = region.size()[0];
+        for (y, r) in mask.runs() {
+            if y < region.min[1] || y > region.max[1] {
+                continue;
+            }
+            for x in r.start.max(region.min[0])..r.end.min(region.max[0] + 1) {
+                let i = y * self.width + x;
+                let ink = floating.patch.pixels[mask.index(x, y)];
+                let color = layers::over(self.pixels()[i], ink, 100);
+                let offset = ((y - region.min[1]) * stride + x - region.min[0]) * 4;
+                bytes[offset..offset + 4].copy_from_slice(&self.preview_pixel(i, color));
+            }
+        }
+    }
+
+    /// A layer name requests insertion above the active layer. Otherwise float on it.
+    pub fn paste(
+        &mut self,
+        patch: Patch,
+        layer_name: Option<String>,
+        texture_limit: usize,
+    ) -> crate::files::Result<()> {
         let w = self.width.max(patch.width);
         let h = self.height.max(patch.height);
-        crate::files::validate(w as u32, h as u32, texture_limit)?;
-        if self.layers.len() >= layers::capacity(w, h) {
+        self.check_size(w as u32, h as u32, texture_limit)?;
+        if layer_name.is_some() && self.layers.len() >= layers::capacity(w, h) {
             return Err("Pasting would exceed the layer storage limit.".into());
+        }
+        let layer = &self.layers[self.active];
+        if layer_name.is_none() && (!layer.visible || layer.opacity == 0) {
+            return Err("Choose a visible layer or use Paste as Layer.".into());
         }
         let (x, y) = self
             .selection
@@ -356,46 +476,45 @@ impl Document {
             .map_or(((w - patch.width) / 2, (h - patch.height) / 2), |s| {
                 (s.x.min(w - patch.width), s.y.min(h - patch.height))
             });
-        let mut pasted = Layer::new("Pasted".into(), vec![[0; 4]; w * h]);
-        for (j, row) in patch.pixels.chunks_exact(patch.width).enumerate() {
-            let i = (y + j) * w + x;
-            pasted.pixels[i..i + patch.width].copy_from_slice(row);
-        }
-        let index = self.active + 1;
-        if (w, h) == (self.width, self.height) {
-            self.change(
+        self.commit_paste();
+        self.history.finish();
+        let mask = Selection::shape(
+            (x as u32, y as u32),
+            ((x + patch.width - 1) as u32, (y + patch.height - 1) as u32),
+            false,
+        );
+        let expanded =
+            ((w, h) != (self.width, self.height)).then(|| self.reframed(w, h, 0, 0, false));
+        if let Some(name) = layer_name {
+            let mut pasted = Layer::new(name, vec![[0; 4]; w * h]);
+            for (j, row) in patch.pixels.chunks_exact(patch.width).enumerate() {
+                let i = (y + j) * w + x;
+                pasted.pixels[i..i + patch.width].copy_from_slice(row);
+            }
+            let index = self.active + 1;
+            let change = if let Some(mut layers) = expanded {
+                layers.insert(index, pasted);
+                Change::Canvas { width: w, layers }
+            } else {
                 Change::Replace {
                     start: index,
                     count: 0,
                     layers: vec![pasted],
-                },
-                index,
-            );
+                }
+            };
+            self.change(change, index);
         } else {
-            let mut layers: Vec<_> = self
-                .layers
-                .iter()
-                .map(|layer| {
-                    let mut pixels = vec![[0; 4]; w * h];
-                    for (j, row) in layer.pixels.chunks_exact(self.width).enumerate() {
-                        pixels[j * w..j * w + self.width].copy_from_slice(row);
-                    }
-                    Layer {
-                        name: layer.name.clone(),
-                        visible: layer.visible,
-                        opacity: layer.opacity,
-                        pixels,
-                    }
-                })
-                .collect();
-            layers.insert(index, pasted);
-            self.change(Change::Canvas { width: w, layers }, index);
+            let previous = expanded.map(|layers| {
+                let mut change = Change::Canvas { width: w, layers };
+                change.apply(&mut self.layers, &mut self.width);
+                self.height = h;
+                self.dirty = Some(self.all().bounds());
+                change
+            });
+            self.invalidate(&mask.bounds());
+            self.floating = Some(Floating { patch, previous });
         }
-        self.selection = Some(Selection::shape(
-            (x as u32, y as u32),
-            ((x + patch.width - 1) as u32, (y + patch.height - 1) as u32),
-            false,
-        ));
+        self.selection = Some(mask);
         Ok(())
     }
 }
@@ -433,12 +552,12 @@ mod tests {
         doc.selection = Some(outside);
         doc.fill((0, 0), RED, 0);
         assert_eq!(doc.sample((1, 1)), RED);
-        assert_eq!(doc.sample((3, 1)), [255; 4]);
+        assert_eq!(doc.sample((3, 1)), [0; 4]);
         doc.line((0, 1), (4, 1), 1, BLUE);
-        assert_eq!(doc.sample((2, 1)), [255; 4]);
+        assert_eq!(doc.sample((2, 1)), [0; 4]);
         assert_eq!(doc.sample((3, 1)), BLUE);
         doc.brush((2, 1), (2, 1), 6, RED);
-        assert_eq!(doc.sample((2, 1)), [255; 4]);
+        assert_eq!(doc.sample((2, 1)), [0; 4]);
     }
 
     #[test]
@@ -486,6 +605,7 @@ mod tests {
                 height: 1,
                 pixels: vec![BLUE; 4],
             },
+            Some("Pasted".into()),
             8192,
         )
         .unwrap();
@@ -493,7 +613,7 @@ mod tests {
         assert_eq!(doc.active, 1);
         assert_eq!(doc.sample((3, 0)), BLUE);
         assert_eq!(doc.sample((3, 1)), [0; 4]);
-        assert_eq!(doc.sample((0, 1)), [255; 4]);
+        assert_eq!(doc.sample((0, 1)), [0; 4]);
         doc.step(false);
         assert_eq!((doc.width, doc.height, doc.layers.len()), (2, 2, 1));
         doc.step(true);
@@ -554,5 +674,66 @@ mod tests {
         assert_eq!(doc.sample((4, 5)), RED);
         assert_eq!(doc.sample((2, 5)), [0; 4]);
         assert_eq!(doc.copy_selection().pixels[4 * 7 + 3], [0; 4]);
+    }
+
+    #[test]
+    fn paste_floats_over_active_layer_and_undo_restores_background() {
+        let mut doc = Document::from_pixels(6, 1, vec![BLUE; 6]);
+        doc.layers
+            .push(Layer::new("Overlay".into(), vec![[0, 255, 0, 55]; 6]));
+        doc.layers[0].opacity = 65;
+        let before = doc.flattened();
+        let patch = Patch {
+            width: 2,
+            height: 1,
+            pixels: vec![[0; 4], [255, 0, 0, 128]],
+        };
+        doc.paste(patch.clone(), None, 8192).unwrap();
+        assert_eq!(doc.layers.len(), 2);
+        assert_eq!(doc.active, 0);
+        assert!(doc.modified());
+        for n in [-2, 4] {
+            let dest = doc.selection.as_ref().unwrap().shifted(n, 0, &doc);
+            doc.move_selection(dest);
+        }
+        assert_eq!(doc.copy_selection().pixels, patch.pixels);
+        assert_eq!(doc.flattened(), before);
+        assert!(!doc.history.can_undo());
+        let (region, mut bytes) = doc.take_update().unwrap();
+        doc.preview_paste(doc.selection.as_ref().unwrap(), &region, &mut bytes);
+        doc.commit_paste();
+        assert_eq!(bytes, doc.flattened().as_flattened());
+        assert_eq!(doc.pixels()[..5], [BLUE; 5]);
+        assert_eq!(doc.pixels()[5], [128, 0, 127, 255]);
+        doc.step(false);
+        assert_eq!(doc.flattened(), before);
+        assert!(!doc.modified());
+        doc.step(true);
+        assert_eq!(doc.pixels()[5], [128, 0, 127, 255]);
+    }
+
+    #[test]
+    fn oversized_paste_can_cancel_or_commit_in_one_edit() {
+        let mut doc = Document::from_pixels(2, 2, vec![BLUE; 4]);
+        let patch = Patch {
+            width: 4,
+            height: 1,
+            pixels: vec![RED; 4],
+        };
+        doc.paste(patch.clone(), None, 8192).unwrap();
+        assert_eq!(doc.width, 4);
+        let snapshot = doc.recovery_snapshot();
+        assert_eq!((snapshot.width, snapshot.height), (2, 2));
+        assert_eq!(snapshot.pixels(), [BLUE; 4]);
+        doc.clear_selection();
+        assert_eq!(doc.width, 2);
+        assert!(!doc.modified());
+        doc.paste(patch, None, 8192).unwrap();
+        doc.commit_paste();
+        assert_eq!(doc.pixels()[..4], [RED; 4]);
+        doc.step(false);
+        assert_eq!(doc.pixels(), [BLUE; 4]);
+        doc.step(true);
+        assert_eq!(doc.pixels()[..4], [RED; 4]);
     }
 }

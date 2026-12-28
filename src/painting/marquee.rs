@@ -4,9 +4,11 @@ use egui::{Color32, Stroke as Pen, vec2};
 
 pub(super) struct Drag {
     anchor: Point,
-    moving: bool,
+    origin: egui::Pos2,
+    visible: bool,
+    pub(super) moving: bool,
     path: Option<Vec<Point>>,
-    mask: Selection,
+    pub(super) mask: Selection,
 }
 
 impl Drag {
@@ -77,6 +79,7 @@ impl Painting {
                 .is_some_and(|(x, y)| mask.contains(x as usize, y as usize))
         {
             self.cancel_drag();
+            self.document.commit_paste();
             self.document.selection = None;
             response.ctx.request_repaint();
             return;
@@ -90,17 +93,17 @@ impl Painting {
                         button: PointerButton::Primary,
                         pressed: true,
                         modifiers,
-                    } if owns && bounds.contains(pos) => {
-                        let Some(anchor) = canvas::pixel_at(dimensions, paper, pos) else {
-                            continue;
-                        };
+                    } if owns && response.interact_rect.contains(pos) => {
+                        let anchor = canvas::clamped_pixel(dimensions, paper, bounds, pos);
                         let doc = &self.document;
                         let layer = &doc.layers[doc.active];
                         let inside = doc
                             .selection
                             .as_ref()
                             .filter(|s| s.contains(anchor.0 as usize, anchor.1 as usize));
-                        let moving = inside.is_some()
+                        let visible = canvas::pixel_at(dimensions, paper, pos).is_some();
+                        let moving = visible
+                            && inside.is_some()
                             && !modifiers.alt
                             && layer.visible
                             && layer.opacity > 0;
@@ -112,6 +115,8 @@ impl Painting {
                         changed = true;
                         self.drag = Some(Drag {
                             anchor,
+                            origin: pos,
+                            visible,
                             moving,
                             path: (lasso && !moving).then(|| vec![anchor]),
                             mask,
@@ -132,12 +137,23 @@ impl Painting {
                     _ => continue,
                 };
                 let Some(drag) = &mut self.drag else { continue };
-                let pos = bounds
-                    .clamp(pos)
-                    .min(egui::pos2(paper.max.x.next_down(), paper.max.y.next_down()));
-                let Some(point) = canvas::pixel_at(dimensions, paper, pos) else {
+                if !drag.moving && drag.path.is_none() {
+                    drag.visible = Rect::from_two_pos(drag.origin, pos).intersects(bounds);
+                } else if !drag.visible
+                    && let Some((entry, _)) = canvas::clip_segment(bounds, drag.origin, pos)
+                {
+                    drag.visible = true;
+                    drag.path = Some(vec![canvas::clamped_pixel(
+                        dimensions, paper, bounds, entry,
+                    )]);
+                }
+                if !drag.visible {
+                    if release {
+                        self.drag = None;
+                    }
                     continue;
-                };
+                }
+                let point = canvas::clamped_pixel(dimensions, paper, bounds, pos);
                 changed = true;
                 let start = drag.anchor;
                 let doc = &mut self.document;
@@ -162,6 +178,7 @@ impl Painting {
                         path.push(point);
                     }
                     if release {
+                        doc.commit_paste();
                         doc.selection = Selection::lasso(path);
                     }
                 } else {
@@ -178,6 +195,7 @@ impl Painting {
                     }
                     drag.mask = Selection::shape(start, figure.end, oval);
                     if release {
+                        doc.commit_paste();
                         doc.selection = Some(drag.mask.clone());
                     }
                 }
@@ -197,6 +215,7 @@ impl Painting {
     pub fn visible_selection(&self) -> Option<&Selection> {
         self.drag
             .as_ref()
+            .filter(|d| d.visible)
             .map(|d| &d.mask)
             .or(self.document.selection.as_ref())
     }

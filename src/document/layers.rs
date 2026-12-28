@@ -94,6 +94,7 @@ impl Document {
     }
     pub fn select(&mut self, i: usize) {
         if self.active != i {
+            self.commit_paste();
             self.place_selection();
         }
         self.history.finish();
@@ -113,6 +114,7 @@ impl Document {
         }
     }
     pub(super) fn change(&mut self, mut change: Change, next: usize) {
+        self.commit_paste();
         self.place_selection();
         self.history.finish();
         change.apply(&mut self.layers, &mut self.width);
@@ -147,6 +149,7 @@ impl Document {
         }
     }
     pub fn action(&mut self, action: Action) {
+        self.commit_paste();
         use Action::*;
         if !self.allowed(action) {
             return;
@@ -229,14 +232,14 @@ mod tests {
         doc.line((0, 0), (0, 0), 1, [0, 0, 255, 255]);
         doc.select(1);
         let preview = [doc.preview_pixel(0, RED), doc.preview_pixel(1, RED)];
-        assert_eq!(preview, [[0, 0, 255, 255], [255, 127, 127, 255]]);
+        assert_eq!(preview, [[0, 0, 255, 255], [255, 0, 0, 128]]);
         doc.line((0, 0), (1, 0), 1, RED);
         assert_eq!(doc.flattened(), preview);
     }
 
     #[test]
     fn switching_and_reordering_preserves_stroke_targets() {
-        let mut doc = Document::blank(2, 2);
+        let mut doc = Document::from_pixels(2, 2, vec![[255; 4]; 4]);
         doc.action(Add);
         doc.line((0, 0), (0, 0), 1, RED);
         doc.select(0);
@@ -264,7 +267,7 @@ mod tests {
         assert!(!doc.allowed(Delete));
         doc.action(Duplicate);
         doc.line((0, 0), (0, 0), 1, RED);
-        assert_eq!(doc.layers[0].pixels[0], [255; 4]);
+        assert_eq!(doc.layers[0].pixels[0], [0; 4]);
         doc.action(Delete);
         assert_eq!(doc.layers.len(), 1);
         doc.step(false);

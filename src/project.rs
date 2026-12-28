@@ -161,7 +161,7 @@ mod tests {
         files::save(&png, &restored)?;
         let flat = files::open(&png, 8192)?.document;
         assert_eq!(flat.layers.len(), 1);
-        assert_eq!(flat.sample((1, 1)), [255, 127, 127, 255]);
+        assert_eq!(flat.sample((1, 1)), [255, 0, 0, 128]);
         assert_eq!(flat.pixels(), doc.flattened());
         restored.visibility(2);
         assert_eq!(restored.sample((1, 1)), [0, 0, 255, 255]);

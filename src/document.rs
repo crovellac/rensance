@@ -17,6 +17,7 @@ pub struct Document {
     pub layers: Vec<Layer>,
     pub active: usize,
     pub selection: Option<selection::Selection>,
+    floating: Option<selection::Floating>,
     dirty: Option<Region>,
 }
 
@@ -59,7 +60,7 @@ impl Document {
         self.history.finish();
     }
     pub fn blank(width: usize, height: usize) -> Self {
-        Self::from_pixels(width, height, vec![[255; 4]; width * height])
+        Self::from_pixels(width, height, vec![[0; 4]; width * height])
     }
 
     pub fn from_pixels(width: usize, height: usize, pixels: Vec<Pixel>) -> Self {
@@ -79,6 +80,7 @@ impl Document {
             active,
             history: Default::default(),
             selection: None,
+            floating: None,
             dirty: Some(Region {
                 min: [0, 0],
                 max: [width - 1, height - 1],
@@ -91,6 +93,9 @@ impl Document {
     }
 
     pub fn step(&mut self, redo: bool) {
+        if self.cancel_paste() {
+            return;
+        }
         self.history.step(
             redo,
             &mut self.layers,
@@ -247,14 +252,14 @@ mod history_tests {
         doc.history.finish();
         doc.history.mark_saved();
         doc.step(false);
-        assert_eq!(doc.pixels(), &[[255; 4]; 8]);
+        assert_eq!(doc.pixels(), &[[0; 4]; 8]);
         assert!(doc.history.modified());
         assert!(!doc.history.can_undo());
         doc.step(true);
         assert!(!doc.history.modified());
         assert_eq!(doc.pixels()[..4], [red; 4]);
         doc.step(false);
-        doc.line((0, 0), (0, 0), 1, [255; 4]);
+        doc.line((0, 0), (0, 0), 1, [0; 4]);
         doc.history.finish();
         assert!(doc.history.can_redo());
         doc.line((1, 1), (1, 1), 1, red);

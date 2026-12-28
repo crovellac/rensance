@@ -196,7 +196,7 @@ impl Recovery {
             ctx.request_repaint_after(delay);
             return Ok(());
         }
-        let snapshot = Document::from_layers(doc.width, doc.height, doc.layers.clone(), doc.active);
+        let snapshot = doc.recovery_snapshot();
         let path = self.path.clone();
         self.worker = Some(
             std::thread::Builder::new()

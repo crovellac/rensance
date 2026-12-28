@@ -33,6 +33,7 @@ impl Document {
         if matches!(op, Resize(..)) && (width, height) == (w, h) {
             return Ok(());
         }
+        self.commit_paste();
         let layers = self
             .layers
             .iter()

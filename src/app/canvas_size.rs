@@ -1,11 +1,17 @@
 use super::{commands::Dialog, *};
 
 impl Rensance {
-    pub(super) fn resize_canvas(&mut self, w: usize, h: usize, ctx: &Context) {
+    pub(super) fn resize_canvas(
+        &mut self,
+        w: usize,
+        h: usize,
+        edges: crate::document::margins::Edges,
+        ctx: &Context,
+    ) {
         let limit = ctx.input(|i| i.max_texture_side);
         self.painting.finish();
         self.finish_text(true);
-        if let Err(err) = self.painting.document.size_canvas(w, h, limit) {
+        if let Err(err) = self.painting.document.size_canvas(w, h, edges, limit) {
             self.dialog = Some(Dialog::Error(err.to_string()));
         } else {
             self.zoom_anchor = None;
@@ -50,7 +56,7 @@ impl Rensance {
         let (w, h) = (next.x as usize, next.y as usize);
         let doc = &self.painting.document;
         let valid = doc
-            .check_canvas(w, h, ui.input(|i| i.max_texture_side))
+            .check_size(w as u32, h as u32, ui.input(|i| i.max_texture_side))
             .is_ok();
         let color = if valid {
             Color32::from_rgb(30, 120, 230)
@@ -78,7 +84,7 @@ impl Rensance {
         if response.drag_stopped() {
             self.canvas_drag = None;
             if next != dimensions {
-                self.resize_canvas(w, h, ui.ctx());
+                self.resize_canvas(w, h, Default::default(), ui.ctx());
             }
         }
     }
